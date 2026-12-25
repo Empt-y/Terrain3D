@@ -262,15 +262,28 @@ Error Terrain3DClusterMesh::build(const Ref<Mesh> &p_mesh) {
 		LOG(ERROR, "No mesh to build clusters from");
 		return ERR_INVALID_PARAMETER;
 	}
+	return build_from_arrays(read_arrays(p_mesh));
+}
+
+TypedArray<Array> Terrain3DClusterMesh::read_arrays(const Ref<Mesh> &p_mesh) {
+	TypedArray<Array> arrays;
+	const ArrayMesh *array_mesh = cast_to<ArrayMesh>(p_mesh.ptr());
+	for (int s = 0; p_mesh.is_valid() && s < p_mesh->get_surface_count(); s++) {
+		const bool has_triangles = !array_mesh || array_mesh->surface_get_primitive_type(s) == Mesh::PRIMITIVE_TRIANGLES;
+		arrays.push_back(has_triangles ? p_mesh->surface_get_arrays(s) : Array());
+	}
+	return arrays;
+}
+
+Error Terrain3DClusterMesh::build_from_arrays(const TypedArray<Array> &p_arrays) {
+	clear();
 	const uint64_t start_time = Time::get_singleton()->get_ticks_msec();
 
 	// Read the triangles. Surfaces that can't be used stay empty, so surface ids still match the mesh
 	std::vector<BuildVertex> vertices;
-	std::vector<BuildSurface> surfaces(p_mesh->get_surface_count());
-	const ArrayMesh *array_mesh = cast_to<ArrayMesh>(p_mesh.ptr());
+	std::vector<BuildSurface> surfaces(p_arrays.size());
 	for (int s = 0; s < int(surfaces.size()); s++) {
-		const bool has_triangles = !array_mesh || array_mesh->surface_get_primitive_type(s) == Mesh::PRIMITIVE_TRIANGLES;
-		if (!has_triangles || !read_surface(p_mesh->surface_get_arrays(s), vertices, surfaces[s])) {
+		if (!read_surface(p_arrays[s], vertices, surfaces[s])) {
 			LOG(WARN, "Skipping surface ", s, ", it isn't made of valid triangles");
 		}
 	}

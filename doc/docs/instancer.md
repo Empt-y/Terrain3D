@@ -159,6 +159,16 @@ If the scene file includes CollisionShape3D nodes, those shapes are used to gene
 
 Instance collision behavior is configured per mesh asset, including collision layers, collision mask and an optional PhysicsMaterial. For this to be active at runtime, enable instance collision on the mesh asset and set Terrain3D.instance_collision_mode to a non-disabled mode. See the collision documentation for setup details and performance considerations.
 
+### Cluster LODs
+
+This is experimental, and requires the Forward+ renderer.
+
+Enable [use_clusters](../api/class_terrain3dmeshasset.rst#class-terrain3dmeshasset-property-use-clusters) on a mesh asset to split its LOD0 into small clusters of triangles. The GPU picks the level of detail for each cluster of each instance, so that the error on screen stays below about one pixel. This is made for solid, detailed meshes such as rocks. It doesn't help with grass, leaves, or simple meshes.
+
+The other LOD meshes aren't drawn, except by `shadow_impostor`. The range of `last_lod` and `last_shadow_lod` still limit how far instances and shadows are visible.
+
+Clusters are built in the background after loading. Until they are ready, or if they can't be used, the normal LODs are drawn. This happens with transparent or custom materials, a fade margin, reflection probes, or more than one camera. The [full list](../api/class_terrain3dmeshasset.rst#class-terrain3dmeshasset-property-use-clusters) is in the API. To learn why a mesh isn't using them, print `terrain.instancer.get_cluster_status(mesh_id)`.
+
 ### Shadow Performance
 
 Shadow calculation is expensive, especially when rendering a tree with tens of thousands of leaves. In most cases, this detail is far more than you need, especially when rendering on a detailed terrain.

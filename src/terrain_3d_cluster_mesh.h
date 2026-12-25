@@ -82,6 +82,9 @@ public:
 	~Terrain3DClusterMesh() {}
 
 	Error build(const Ref<Mesh> &p_mesh);
+	// The two steps of build(). The first must run on the main thread. The second is slow, but can run on any thread
+	static TypedArray<Array> read_arrays(const Ref<Mesh> &p_mesh);
+	Error build_from_arrays(const TypedArray<Array> &p_arrays);
 	void clear();
 	bool is_built() const { return !_clusters.is_empty(); }
 
@@ -113,6 +116,8 @@ public:
 	const PackedVector3Array &get_vertices() const { return _vertices; }
 	const PackedVector3Array &get_normals() const { return _normals; }
 	const PackedVector2Array &get_uvs() const { return _uvs; }
+	const PackedVector2Array &get_uv2s() const { return _uv2s; }
+	const PackedFloat32Array &get_tangents() const { return _tangents; }
 	const PackedColorArray &get_colors() const { return _colors; }
 
 protected:

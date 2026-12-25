@@ -125,6 +125,27 @@
 				Returns the mesh instance ID closest to the specified global position on the ground.
 			</description>
 		</method>
+		<method name="get_cluster_renderer" qualifiers="const">
+			<return type="Terrain3DClusterRenderer" />
+			<param index="0" name="mesh_id" type="int" />
+			<description>
+				Returns what draws this mesh if [method is_drawing_clusters], otherwise null. Use it only to read statistics. Changes may be overwritten.
+			</description>
+		</method>
+		<method name="get_cluster_status" qualifiers="const">
+			<return type="String" />
+			<param index="0" name="mesh_id" type="int" />
+			<description>
+				Returns a message about [member Terrain3DMeshAsset.use_clusters] for this mesh. If enabled but clusters aren't drawn, it says why.
+			</description>
+		</method>
+		<method name="is_drawing_clusters" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="mesh_id" type="int" />
+			<description>
+				Returns true if this mesh is drawn with clusters. See [member Terrain3DMeshAsset.use_clusters].
+			</description>
+		</method>
 		<method name="is_enabled" qualifiers="const">
 			<return type="bool" />
 			<description>

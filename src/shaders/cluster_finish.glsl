@@ -11,13 +11,13 @@ layout(set = 0, binding = 0, std430) restrict readonly buffer Counts { uint coun
 layout(set = 0, binding = 1, std430) restrict buffer Command { uint command[]; }; // Vertex count, instance count, ...
 
 layout(push_constant, std430) uniform Params {
-	uint surface;
+	uint count_index;
 	uint max_draws;
 	uint pad0;
 	uint pad1;
 } params;
 
 void main() {
-	command[1] = min(counts[params.surface * 2], params.max_draws);
+	command[1] = min(counts[params.count_index], params.max_draws);
 }
 )"

@@ -4,7 +4,8 @@
 		Draws many instances of a [Terrain3DClusterMesh], and picks the level of detail of every part on the GPU.
 	</brief_description>
 	<description>
-		Each frame, a compute shader picks the clusters to draw for all instances. They are drawn with one indirect MultiMesh for each surface, and the CPU does almost no work.
+		Each frame, a compute shader picks the clusters to draw for all instances. They are drawn with one indirect MultiMesh for each surface, and another for its shadows. The CPU does almost no work.
+		To use this for painted instances, enable [member Terrain3DMeshAsset.use_clusters] instead.
 		[codeblock]
 		var renderer := Terrain3DClusterRenderer.new() # Keep a reference to this
 
@@ -20,7 +21,7 @@
 		    renderer.update(camera.global_position, pixels * 2.0 * tan(deg_to_rad(camera.fov) / 2.0) / height)
 		[/codeblock]
 		This is a work in progress, with these limits:
-		- All surfaces use the material from [method get_material]. Materials of the mesh are not used.
+		- Materials of the mesh are not used. Set [member materials], or change the one from [method get_material].
 		- All viewports and shadows show the clusters that were picked for the last camera given to [method update].
 		- Clusters that are off screen, or hidden behind others, are also drawn.
 		- The Compatibility renderer is not supported.
@@ -40,10 +41,16 @@
 				Returns the number of triangles in the clusters picked a few frames ago.
 			</description>
 		</method>
+		<method name="get_instance_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of instances.
+			</description>
+		</method>
 		<method name="get_material" qualifiers="const">
 			<return type="ShaderMaterial" />
 			<description>
-				Returns the material used to draw. Its [code]albedo[/code] and [code]roughness[/code] parameters can be changed. Don't replace the shader, as it reads the clusters.
+				Returns the material used to draw surfaces without one in [member materials]. Its [code]albedo[/code] and [code]roughness[/code] parameters can be changed. Don't replace the shader, as it reads the clusters.
 			</description>
 		</method>
 		<method name="is_supported" qualifiers="static">
@@ -58,16 +65,26 @@
 				Returns the ids of the clusters that are drawn for each instance. This waits for the GPU, which is very slow, so only use it for debugging.
 			</description>
 		</method>
+		<method name="read_shadow_selection">
+			<return type="PackedInt32Array[]" />
+			<description>
+				As [method read_selection], but returns the clusters that cast shadows.
+			</description>
+		</method>
 		<method name="update">
 			<return type="void" />
 			<param index="0" name="camera_position" type="Vector3" />
 			<param index="1" name="error_per_distance" type="float" />
+			<param index="2" name="error" type="float" default="0.0" />
 			<description>
-				Picks the clusters to draw, as in [method Terrain3DClusterMesh.select_clusters_from], but with the camera position in global space. Call this every frame, or when the camera has moved. Until the first call nothing is drawn.
+				Picks the clusters to draw, as in [method Terrain3DClusterMesh.select_clusters_from], but with the camera position in global space. [param error] is allowed at any distance, for cameras without perspective. Call this every frame, or when the camera has moved. Until the first call nothing is drawn.
 			</description>
 		</method>
 	</methods>
 	<members>
+		<member name="cast_shadows" type="int" setter="set_cast_shadows" getter="get_cast_shadows" enum="RenderingServer.ShadowCastingSetting" default="1">
+			Whether instances are visible, cast shadows, or both.
+		</member>
 		<member name="cluster_mesh" type="Terrain3DClusterMesh" setter="set_cluster_mesh" getter="get_cluster_mesh">
 			The mesh to draw. It is uploaded to the GPU when set. If it is built again, set this again.
 		</member>
@@ -77,8 +94,14 @@
 		<member name="instances" type="Transform3D[]" setter="set_instances" getter="get_instances" default="[]">
 			Where to draw the mesh, relative to [member transform]. Changing this uploads all of them, and nothing is drawn until the next [method update].
 		</member>
+		<member name="layers" type="int" setter="set_layers" getter="get_layers" default="1">
+			The render layers to draw on, as in [member VisualInstance3D.layers].
+		</member>
+		<member name="materials" type="Material[]" setter="set_materials" getter="get_materials" default="[]">
+			A material for each surface of the mesh. Its look is copied, and updated when it changes. Only opaque [StandardMaterial3D] and [ORMMaterial3D] are supported, without features listed in [member Terrain3DMeshAsset.use_clusters]. Others are ignored.
+		</member>
 		<member name="max_clusters" type="int" setter="set_max_clusters" getter="get_max_clusters" default="262144">
-			The most clusters that can be drawn at once for each surface. The memory used is up to 64 bytes for each. If more are needed, some are left out and a warning is shown.
+			The most clusters that can be drawn at once for each surface. The memory used is up to 80 bytes for each, and the same for shadows. If more are needed, some are left out and a warning is shown.
 		</member>
 		<member name="scenario" type="RID" setter="set_scenario" getter="get_scenario" default="RID()">
 			The world to draw in, from [member World3D.scenario].

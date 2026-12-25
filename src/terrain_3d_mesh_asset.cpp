@@ -3,6 +3,7 @@
 #include "terrain_3d_mesh_asset.h"
 #include "godot_compat.h"
 #include "logger.h"
+#include "terrain_3d_cluster_material.h"
 
 ///////////////////////////
 // Private Functions
@@ -125,9 +126,72 @@ Ref<Material> Terrain3DMeshAsset::_get_material() {
 	}
 }
 
+// Runs on another thread
+void Terrain3DMeshAsset::_build_clusters(const Ref<Terrain3DClusterMesh> &p_mesh, const TypedArray<Array> &p_arrays, const int64_t p_asset_id) {
+	p_mesh->build_from_arrays(p_arrays);
+	callable_mp_static(&Terrain3DMeshAsset::_on_clusters_built).call_deferred(p_asset_id);
+}
+
+void Terrain3DMeshAsset::_on_clusters_built(const int64_t p_asset_id) {
+	Terrain3DMeshAsset *asset = cast_to<Terrain3DMeshAsset>(ObjectDB::get_instance(uint64_t(p_asset_id)));
+	if (asset && asset->_use_clusters) {
+		asset->emit_signal("instancer_setting_changed", asset->_id);
+	}
+}
+
+void Terrain3DMeshAsset::_start_cluster_task() {
+	_clear_clusters();
+	_cluster_source = get_mesh(0);
+	if (_cluster_source.is_null()) {
+		return;
+	}
+	LOG(INFO, "ID ", _id, ", ", _name, ": Building clusters");
+	_cluster_source->connect("changed", callable_mp(this, &Terrain3DMeshAsset::_on_cluster_source_changed));
+	const TypedArray<Array> arrays = Terrain3DClusterMesh::read_arrays(_cluster_source);
+	_cluster_source_changed = false; // Reading a PrimitiveMesh can update it first
+	for (int i = 0; i < MIN(arrays.size(), 32); i++) {
+		const Array surface = arrays[i];
+		const bool has_normals = surface.size() == Mesh::ARRAY_MAX && surface[Mesh::ARRAY_NORMAL].get_type() != Variant::NIL;
+		_cluster_missing_normals |= has_normals ? 0u : 1u << i;
+	}
+	_cluster_mesh.instantiate();
+	const Callable build = callable_mp_static(&Terrain3DMeshAsset::_build_clusters).bind(_cluster_mesh, arrays, int64_t(get_instance_id()));
+	_cluster_task = WorkerThreadPool::get_singleton()->add_task(build, false, "Terrain3D clusters");
+}
+
+void Terrain3DMeshAsset::_clear_clusters() {
+	if (_cluster_task >= 0) {
+		_old_cluster_tasks.push_back(_cluster_task);
+		_cluster_task = -1;
+	}
+	if (_cluster_source.is_valid()) {
+		_cluster_source->disconnect("changed", callable_mp(this, &Terrain3DMeshAsset::_on_cluster_source_changed));
+		_cluster_source.unref();
+	}
+	_cluster_mesh.unref();
+	_cluster_source_changed = false;
+	_cluster_missing_normals = 0;
+}
+
+// The pool keeps finished tasks until someone waits for them
+void Terrain3DMeshAsset::_finish_old_cluster_tasks(const bool p_wait) {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	for (int i = int(_old_cluster_tasks.size()) - 1; i >= 0; i--) {
+		if (p_wait || pool->is_task_completed(_old_cluster_tasks[i])) {
+			pool->wait_for_task_completion(_old_cluster_tasks[i]);
+			_old_cluster_tasks.remove_at_unordered(i);
+		}
+	}
+}
+
 ///////////////////////////
 // Public Functions
 ///////////////////////////
+
+Terrain3DMeshAsset::~Terrain3DMeshAsset() {
+	_clear_clusters();
+	_finish_old_cluster_tasks(true);
+}
 
 // Called by Terrain3DAssets::_set_asset_list() and _set_asset()
 void Terrain3DMeshAsset::initialize() {
@@ -166,6 +230,8 @@ void Terrain3DMeshAsset::clear() {
 	_shadow_impostor = 0;
 	_clear_lod_ranges();
 	_fade_margin = 0.f;
+	_use_clusters = false;
+	_clear_clusters();
 	_thumbnail.unref();
 	// instance collision defaults
 	_instance_collision_layers = 1;
@@ -588,6 +654,73 @@ void Terrain3DMeshAsset::set_fade_margin(const real_t p_fade_margin) {
 	emit_signal("instancer_setting_changed", _id);
 }
 
+void Terrain3DMeshAsset::set_use_clusters(const bool p_enabled) {
+	SET_IF_DIFF(_use_clusters, p_enabled);
+	LOG(INFO, "ID ", _id, ", ", _name, ": Setting use clusters: ", _use_clusters);
+	if (!_use_clusters) {
+		_clear_clusters();
+	}
+	LOG(DEBUG, "Emitting instancer_setting_changed, ID: ", _id);
+	emit_signal("instancer_setting_changed", _id);
+}
+
+Ref<Terrain3DClusterMesh> Terrain3DMeshAsset::request_cluster_mesh() {
+	_finish_old_cluster_tasks(false);
+	if (_cluster_source_changed || _cluster_source != get_mesh(0)) {
+		_start_cluster_task();
+	}
+	if (_cluster_task >= 0) {
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(_cluster_task)) {
+			return Ref<Terrain3DClusterMesh>();
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(_cluster_task);
+		_cluster_task = -1;
+	}
+	return _cluster_mesh;
+}
+
+TypedArray<Material> Terrain3DMeshAsset::get_cluster_materials() const {
+	TypedArray<Material> materials;
+	const Ref<Mesh> mesh = get_mesh(0);
+	const Ref<Material> override = _highlighted ? _highlight_mat : _material_override;
+	for (int i = 0; mesh.is_valid() && i < mesh->get_surface_count(); i++) {
+		materials.push_back(override.is_valid() ? override : mesh->surface_get_material(i));
+	}
+	return materials;
+}
+
+const char *Terrain3DMeshAsset::get_cluster_problem() const {
+	if (_generated_type != TYPE_NONE) {
+		return "Texture cards don't need clusters";
+	}
+	if (_fade_margin > 0.f) {
+		return "Fade margin is not supported";
+	}
+	if (_material_overlay.is_valid() && !_highlighted) {
+		return "Material overlay is not supported";
+	}
+	if (_cluster_mesh.is_null() || !_cluster_mesh->is_built()) {
+		return "The mesh can't be split into clusters";
+	}
+	const TypedArray<Material> materials = get_cluster_materials();
+	const PackedInt32Array &offsets = _cluster_mesh->get_surface_offsets();
+	if (materials.size() > 32 || offsets.size() != materials.size() + 1) {
+		return "The mesh has too many surfaces";
+	}
+	for (int i = 0; i < materials.size(); i++) {
+		if (offsets[i] == offsets[i + 1]) {
+			return "A surface has no triangles";
+		}
+		if (_cluster_missing_normals & (1u << i)) {
+			return "A surface has no normals";
+		}
+		if (const char *problem = Terrain3DClusterMaterial::get_problem(materials[i])) {
+			return problem;
+		}
+	}
+	return nullptr;
+}
+
 ///////////////////////////
 // Protected Functions
 ///////////////////////////
@@ -727,6 +860,8 @@ void Terrain3DMeshAsset::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_lod9_range"), &Terrain3DMeshAsset::get_lod9_range);
 	ClassDB::bind_method(D_METHOD("set_fade_margin", "distance"), &Terrain3DMeshAsset::set_fade_margin);
 	ClassDB::bind_method(D_METHOD("get_fade_margin"), &Terrain3DMeshAsset::get_fade_margin);
+	ClassDB::bind_method(D_METHOD("set_use_clusters", "enabled"), &Terrain3DMeshAsset::set_use_clusters);
+	ClassDB::bind_method(D_METHOD("get_use_clusters"), &Terrain3DMeshAsset::get_use_clusters);
 
 	ClassDB::bind_method(D_METHOD("get_instance_count"), &Terrain3DMeshAsset::get_instance_count);
 
@@ -771,6 +906,7 @@ void Terrain3DMeshAsset::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod8_range", PROPERTY_HINT_RANGE, "0.,4096.0,.05,or_greater"), "set_lod8_range", "get_lod8_range");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod9_range", PROPERTY_HINT_RANGE, "0.,4096.0,.05,or_greater"), "set_lod9_range", "get_lod9_range");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fade_margin", PROPERTY_HINT_RANGE, "0.,64.0,.05,or_greater"), "set_fade_margin", "get_fade_margin");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_clusters"), "set_use_clusters", "get_use_clusters");
 
 	ADD_GROUP("Instance Collision", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "collision_enabled", PROPERTY_HINT_NONE), "set_instance_collision_enabled", "is_instance_collision_enabled");

@@ -27,6 +27,8 @@ const TestSuite SUITES[] = {
 	{ "streaming", test_streaming },
 	{ "cluster_mesh", test_cluster_mesh },
 	{ "cluster_renderer", test_cluster_renderer },
+	{ "cluster_assets", test_cluster_assets },
+	{ "cluster_instancer", test_cluster_instancer },
 };
 
 } // namespace

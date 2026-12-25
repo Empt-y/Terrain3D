@@ -5,6 +5,7 @@
 
 #include "constants.h"
 #include "terrain_3d_asset_resource.h"
+#include "terrain_3d_cluster_mesh.h"
 
 using ShadowCasting = RenderingServer::ShadowCastingSetting;
 constexpr ShadowCasting SHADOWS_ON = RenderingServer::SHADOW_CASTING_SETTING_ON;
@@ -61,6 +62,7 @@ private:
 	int _shadow_impostor = 0;
 	PackedFloat32Array _lod_ranges;
 	real_t _fade_margin = 0.f;
+	bool _use_clusters = false;
 
 	// Instance collision settings
 	bool _instance_collision_enabled = true;
@@ -76,6 +78,21 @@ private:
 	TypedArray<Transform3D> _shape_transforms;
 	uint32_t _instance_count = 0;
 
+	// Clusters are built again after loading instead of being saved. They take less time to build than most scenes do to
+	// load, would make the assets file many times larger, and this way they can never be older than the mesh
+	Ref<Mesh> _cluster_source; // LOD0 when the clusters were built
+	Ref<Terrain3DClusterMesh> _cluster_mesh;
+	bool _cluster_source_changed = false;
+	uint32_t _cluster_missing_normals = 0; // Bits of surfaces, up to 32
+	int64_t _cluster_task = -1; // Builds _cluster_mesh. -1 if finished
+	LocalVector<int64_t> _old_cluster_tasks; // For meshes no longer used
+
+	void _start_cluster_task();
+	void _clear_clusters();
+	void _finish_old_cluster_tasks(const bool p_wait);
+	void _on_cluster_source_changed() { _cluster_source_changed = true; }
+	static void _build_clusters(const Ref<Terrain3DClusterMesh> &p_mesh, const TypedArray<Array> &p_arrays, const int64_t p_asset_id);
+	static void _on_clusters_built(const int64_t p_asset_id);
 	void _clear_lod_ranges();
 	static bool _sort_lod_nodes(const Node *a, const Node *b);
 	Ref<ArrayMesh> _create_generated_mesh(const GenType p_type = TYPE_TEXTURE_CARD) const;
@@ -85,7 +102,7 @@ private:
 
 public:
 	Terrain3DMeshAsset() { clear(); }
-	~Terrain3DMeshAsset() {}
+	~Terrain3DMeshAsset();
 	void initialize() override;
 	void clear() override;
 
@@ -179,6 +196,16 @@ public:
 	real_t get_lod9_range() const { return _lod_ranges[9]; }
 	void set_fade_margin(const real_t p_fade_margin);
 	real_t get_fade_margin() const { return _fade_margin; }
+
+	void set_use_clusters(const bool p_enabled);
+	bool get_use_clusters() const { return _use_clusters; }
+	// Starts building the clusters of LOD0 if needed. Returns nothing until they are finished, and match the mesh
+	Ref<Terrain3DClusterMesh> request_cluster_mesh();
+	bool is_building_clusters() const { return _cluster_task >= 0; }
+	// Materials of each surface in LOD0, with overrides applied
+	TypedArray<Material> get_cluster_materials() const;
+	// Why the settings, mesh or materials don't allow clusters, or nullptr. Assumes the clusters are built
+	const char *get_cluster_problem() const;
 
 protected:
 	void _validate_property(PropertyInfo &p_property) const;

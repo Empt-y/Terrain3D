@@ -162,6 +162,16 @@
 			Increase to improve performance by lowering shadow quality.
 			Shadow impostors are disabled if this is set to 0 or if [member cast_shadows] is set to shadows only.
 		</member>
+		<member name="use_clusters" type="bool" setter="set_use_clusters" getter="get_use_clusters" default="false" experimental="">
+			If true, LOD0 is split into small clusters of triangles, and the GPU picks the level of detail of each one, so that the error stays below about one pixel. Use this for solid, detailed meshes such as rocks. Other LODs aren't drawn, except by [member shadow_impostor]. Instances are still hidden beyond the range of [member last_lod], and their shadows beyond [member last_shadow_lod].
+			The clusters aren't saved. They are built in the background after loading, or after changing the mesh. Until then the normal LODs are drawn.
+			The normal LODs are also drawn whenever clusters can't be used. [method Terrain3DInstancer.get_cluster_status] says why. This is the case when:
+			- Not using the Forward+ renderer.
+			- More than one camera sees the mesh, such as in multiple editor viewports, in a [SubViewport] that shares the world, or in XR.
+			- A visible [ReflectionProbe] sees the mesh. Set [member visibility_layers] and [member ReflectionProbe.cull_mask] so it doesn't.
+			- [member fade_margin] or [member material_overlay] are set, or the mesh is a texture card.
+			- A material isn't an opaque [StandardMaterial3D] or [ORMMaterial3D], or uses alpha scissor, distance or proximity fade, a next pass, billboards, grow, per-vertex shading, special depth or stencil settings, height maps, refraction, subsurface scattering or detail textures.
+		</member>
 		<member name="visibility_layers" type="int" setter="set_visibility_layers" getter="get_visibility_layers" default="1">
 			Sets [member VisualInstance3D.layers], which defines the rendering layers the MultiMeshInstance3Ds for this mesh asset are drawn on.
 		</member>

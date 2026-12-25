@@ -11,9 +11,16 @@
 // Private Functions
 ///////////////////////////
 
-// Creates MMIs based on Multimesh data stored in Terrain3DRegions
+void Terrain3DInstancer::_connect_updates() {
+	if (!RS->is_connected("frame_pre_draw", callable_mp(this, &Terrain3DInstancer::_process_updates))) {
+		LOG(DEBUG, "Connecting to RS::frame_pre_draw signal");
+		RS->connect("frame_pre_draw", callable_mp(this, &Terrain3DInstancer::_process_updates));
+	}
+}
+
+// Runs before drawing a frame if there are queued updates, and every frame while a mesh asset uses clusters
 void Terrain3DInstancer::_process_updates() {
-	if (_queued_updates.is_empty()) {
+	if (_queued_updates.is_empty() && _clusters.is_empty()) {
 		if (RS->is_connected("frame_pre_draw", callable_mp(this, &Terrain3DInstancer::_process_updates))) {
 			LOG(DEBUG, "Disconnect from RS::frame_pre_draw signal");
 			RS->disconnect("frame_pre_draw", callable_mp(this, &Terrain3DInstancer::_process_updates));
@@ -24,6 +31,30 @@ void Terrain3DInstancer::_process_updates() {
 	if (!_terrain->is_inside_tree()) {
 		return;
 	}
+	if (!_queued_updates.is_empty()) {
+		// Only here, so nothing appears again after destroy() until an update is requested
+		const Ref<Terrain3DAssets> assets = _terrain->get_assets();
+		for (int mesh_id = 0; mesh_id < assets->get_mesh_count(); mesh_id++) {
+			const Ref<Terrain3DMeshAsset> ma = assets->get_mesh_asset(mesh_id);
+			if (ma.is_valid() && ma->get_use_clusters() && !_clusters.has(mesh_id)) {
+				_clusters[mesh_id].asset = ma;
+			}
+		}
+	}
+	std::vector<ClusterViewer> viewers;
+	_set_tracking_probes(!_clusters.is_empty());
+	if (!_clusters.is_empty()) {
+		viewers = _get_viewers();
+		_update_cluster_modes(viewers);
+	}
+	if (!_queued_updates.is_empty()) {
+		_process_queue();
+	}
+	_draw_clusters(viewers);
+}
+
+// Creates MMIs based on Multimesh data stored in Terrain3DRegions
+void Terrain3DInstancer::_process_queue() {
 	const Terrain3DData *data = _terrain->get_data();
 	TypedArray<Vector2i> region_locations = data->get_region_locations();
 	int mesh_count = _terrain->get_assets()->get_mesh_count();
@@ -31,7 +62,7 @@ void Terrain3DInstancer::_process_updates() {
 	// Process all regions/mesh_ids sentinel and exit
 	bool update_all = false;
 	if (_queued_updates.has(Pair<Vector2i, int>(V2I_MAX, -2))) {
-		destroy();
+		_destroy_mmis();
 		update_all = true;
 	} else if (_queued_updates.has(Pair<Vector2i, int>(V2I_MAX, -1))) {
 		update_all = true;
@@ -143,6 +174,15 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 		return;
 	}
 
+	// If drawing clusters, only the LOD used as shadow impostor needs a MultiMesh, and only the shadow MMI shows it
+	const bool has_clusters = _has_active_clusters(p_mesh_id);
+	const bool has_shadow_lod = ma->get_shadow_impostor() > 0 && ma->get_cast_shadows() != SHADOWS_OFF;
+	const auto is_lod_unused = [&](const int p_lod) {
+		return p_lod > ma->get_last_lod() ||
+				(ma->get_cast_shadows() == SHADOWS_ONLY && (p_lod > ma->get_last_shadow_lod() || p_lod < ma->get_shadow_impostor())) ||
+				(has_clusters && !(has_shadow_lod && p_lod == ma->get_shadow_impostor()));
+	};
+
 	// Process cells
 	Dictionary cell_inst_dict = mesh_inst_dict[p_mesh_id];
 	Array cell_locations = cell_inst_dict.keys();
@@ -166,26 +206,33 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 		// Skip unchanged cells that are already built, e.g. after append_region() added instances elsewhere
 		if (p_modified_only && !modified) {
 			const MeshMMIDict *mesh_mmi_dict = _mmi_rids.getptr(region_loc);
-			const CellMMIDict *cell_mmi_dict = mesh_mmi_dict ? mesh_mmi_dict->getptr(Vector2i(p_mesh_id, _get_master_lod(ma))) : nullptr;
+			const CellMMIDict *cell_mmi_dict = mesh_mmi_dict ? mesh_mmi_dict->getptr(Vector2i(p_mesh_id, _get_master_lod(p_mesh_id, ma))) : nullptr;
 			const Pair<RID, RID> *rids = cell_mmi_dict ? cell_mmi_dict->getptr(cell) : nullptr;
 			if (rids && rids->first.is_valid() && rids->second.is_valid()) {
 				continue;
 			}
 		}
+		if (has_clusters) {
+			_update_cluster_cell(p_mesh_id, region_loc, cell, xforms, colors, modified);
+			triple[2] = false;
+		}
 		// Clean MMIs f/ LODs not used
 		for (int lod = 0; lod < Terrain3DMeshAsset::MAX_LOD_COUNT; lod++) {
-			if (lod > ma->get_last_lod() || (ma->get_cast_shadows() == SHADOWS_ONLY && (lod > ma->get_last_shadow_lod() || lod < ma->get_shadow_impostor()))) {
+			if (is_lod_unused(lod)) {
 				_destroy_mmi_by_cell(region_loc, p_mesh_id, cell, lod);
 				LOG(EXTREME, "Destroyed old MMIs mesh ", p_mesh_id, " cell ", cell, ", LOD ", lod);
 			}
 		}
 
 		// Clean Shadow MMIs
-		bool shadow_lod_disabled = (ma->get_shadow_impostor() == 0 ||
-				ma->get_cast_shadows() == SHADOWS_OFF);
+		bool shadow_lod_disabled = !has_shadow_lod;
 		if (shadow_lod_disabled) {
 			_destroy_mmi_by_cell(region_loc, p_mesh_id, cell, Terrain3DMeshAsset::SHADOW_LOD_ID);
 			LOG(EXTREME, "Destroyed stale shadow MMI mesh ", p_mesh_id, " for disabled impostor in cell ", cell);
+		}
+
+		if (has_clusters && shadow_lod_disabled) {
+			continue;
 		}
 
 		// Setup MMIs for each LOD + shadows
@@ -199,9 +246,8 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 			if (lod == Terrain3DMeshAsset::SHADOW_LOD_ID && shadow_lod_disabled) {
 				continue;
 			}
-			// Don't create MMIs for certain lods in Shadows only
-			if (ma->get_cast_shadows() == SHADOWS_ONLY &&
-					lod >= 0 && (lod > ma->get_last_shadow_lod() || lod < ma->get_shadow_impostor())) {
+			// Don't create MMIs for certain lods in Shadows only or with clusters
+			if (lod >= 0 && is_lod_unused(lod)) {
 				continue;
 			}
 
@@ -209,26 +255,31 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 			Vector2i mesh_key(p_mesh_id, lod);
 			CellMMIDict &cell_mmi_dict = mesh_mmi_dict[mesh_key];
 			RID &mmi = cell_mmi_dict[cell].first; // null if missing
-			if (!mmi.is_valid()) {
+			const bool is_hidden = has_clusters && lod != Terrain3DMeshAsset::SHADOW_LOD_ID;
+			if (!mmi.is_valid() && !is_hidden) {
 				mmi = RS->instance_create();
 				RS->instance_set_scenario(mmi, _terrain->get_world_3d()->get_scenario());
 				modified = true; // New MMI needs full update
 			}
 
 			// Always update MMI propertiess
-			if (ma->is_highlighted()) {
+			if (is_hidden) {
+				// Only the MM is needed
+			} else if (ma->is_highlighted()) {
 				RS->instance_geometry_set_material_override(mmi, ma->get_highlight_material().is_valid() ? ma->get_highlight_material()->get_rid() : RID());
 				RS->instance_geometry_set_material_overlay(mmi, RID());
 			} else {
 				RS->instance_geometry_set_material_override(mmi, ma->get_material_override().is_valid() ? ma->get_material_override()->get_rid() : RID());
 				RS->instance_geometry_set_material_overlay(mmi, ma->get_material_overlay().is_valid() ? ma->get_material_overlay()->get_rid() : RID());
 			}
-			RS->instance_geometry_set_cast_shadows_setting(mmi, ma->get_lod_cast_shadows(lod));
-			RS->instance_set_layer_mask(mmi, ma->get_visibility_layers());
-			_set_mmi_lod_ranges(mmi, ma, lod);
+			if (!is_hidden) {
+				RS->instance_geometry_set_cast_shadows_setting(mmi, ma->get_lod_cast_shadows(lod));
+				RS->instance_set_layer_mask(mmi, ma->get_visibility_layers());
+				_set_mmi_lod_ranges(mmi, ma, lod);
 
-			// Reposition MMI to region location
-			RS->instance_set_transform(mmi, Transform3D(Basis(), _terrain->get_data()->region_to_world(region_loc)));
+				// Reposition MMI to region location
+				RS->instance_set_transform(mmi, Transform3D(Basis(), _terrain->get_data()->region_to_world(region_loc)));
+			}
 
 			RID &mm = cell_mmi_dict[cell].second;
 			// Only recreate MultiMesh if modified/no existing (with override for shadow)
@@ -236,7 +287,7 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 			if (modified || !mm.is_valid() || lod == Terrain3DMeshAsset::SHADOW_LOD_ID) {
 				// Subtract previous instance count for this cell
 				int instance_count_mod = 0;
-				if (mm.is_valid() && lod == _get_master_lod(ma)) {
+				if (mm.is_valid() && lod == _get_master_lod(p_mesh_id, ma)) {
 					instance_count_mod = -_get_mm_instance_count(mm);
 				}
 				if (lod == Terrain3DMeshAsset::SHADOW_LOD_ID) {
@@ -256,10 +307,12 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 					LOG(ERROR, "Null MM for cell ", cell, " lod ", lod, " xforms: ", xforms.size());
 					continue;
 				}
-				RS->instance_set_base(mmi, mm);
+				if (mmi.is_valid()) {
+					RS->instance_set_base(mmi, mm);
+				}
 
 				// Add current instance count for this cell
-				if (lod == _get_master_lod(ma)) {
+				if (lod == _get_master_lod(p_mesh_id, ma)) {
 					ma->update_instance_count(instance_count_mod + _get_mm_instance_count(mm));
 				}
 
@@ -272,10 +325,12 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 				Ref<Mesh> mesh = ma->get_mesh(lod);
 				if (!mesh.is_valid()) {
 					LOG(ERROR, "Mesh is null for LOD ", lod);
-					if (lod == _get_master_lod(ma)) {
+					if (lod == _get_master_lod(p_mesh_id, ma)) {
 						ma->update_instance_count(-_get_mm_instance_count(mm));
 					}
-					RS->free_rid(mmi);
+					if (mmi.is_valid()) {
+						RS->free_rid(mmi);
+					}
 					_free_multimesh(mm);
 					cell_mmi_dict.erase(cell); // Remove freed RIDs; invalidates mmi and mm
 					continue;
@@ -288,6 +343,15 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 			}
 		} // End for LOD loop
 
+		if (has_clusters) {
+			const CellMMIDict *shadow_dict = mesh_mmi_dict.getptr(Vector2i(p_mesh_id, Terrain3DMeshAsset::SHADOW_LOD_ID));
+			const Pair<RID, RID> *shadow = shadow_dict ? shadow_dict->getptr(cell) : nullptr;
+			if (shadow && shadow->first.is_valid()) {
+				RS->instance_set_custom_aabb(shadow->first, _clusters[p_mesh_id].cells[region_loc][cell].aabb);
+			}
+			continue;
+		}
+
 		// Set all LOD mmi AABB to match LOD0 to ensure no gaps between transitions.
 		AABB mm_custom_aabb;
 		for (int lod = 0; lod <= ma->get_last_lod(); lod++) {
@@ -296,7 +360,7 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 			RID &mmi = cell_mmi_dict[cell].first;
 			RID &mm = cell_mmi_dict[cell].second;
 			if (mm.is_valid() && mmi.is_valid()) {
-				if (lod == _get_master_lod(ma)) {
+				if (lod == _get_master_lod(p_mesh_id, ma)) {
 					mm_custom_aabb = _get_mm_aabb(mm);
 				} else {
 					RS->multimesh_set_custom_aabb(mm, mm_custom_aabb);
@@ -356,6 +420,12 @@ void Terrain3DInstancer::_update_origin() {
 			}
 		}
 	}
+	for (const KeyValue<int, ClusterState> &clusters : _clusters) {
+		if (clusters.value.renderer.is_valid()) {
+			clusters.value.renderer->set_transform(Transform3D(Basis(), data->region_to_world(clusters.value.anchor)));
+			clusters.value.renderer->teleport();
+		}
+	}
 }
 
 void Terrain3DInstancer::_update_vertex_spacing(const real_t p_vertex_spacing) {
@@ -410,12 +480,22 @@ void Terrain3DInstancer::_update_vertex_spacing(const real_t p_vertex_spacing) {
 
 void Terrain3DInstancer::_destroy_mmi_by_mesh(const int p_mesh_id) {
 	LOG(DEBUG, "Deleting all MMIs in all regions with mesh_id: ", p_mesh_id);
-	TypedArray<Vector2i> region_locations = _terrain->get_data()->get_region_locations();
+	// Includes regions that were already removed from the data
+	std::vector<Vector2i> region_locations;
+	for (const KeyValue<Vector2i, MeshMMIDict> &region : _mmi_rids) {
+		region_locations.push_back(region.key);
+	}
+	const ClusterState *state = _clusters.getptr(p_mesh_id);
+	if (state) {
+		for (const KeyValue<Vector2i, ClusterCellDict> &region : state->cells) {
+			region_locations.push_back(region.key);
+		}
+	}
 	for (const Vector2i &region_loc : region_locations) {
-		Ref<Terrain3DMeshAsset> ma = _terrain->get_assets()->get_mesh_asset(p_mesh_id);
-		ma.is_valid() ? ma->set_instance_count(0) : void(); // Reset count for this mesh
 		_destroy_mmi_by_location(region_loc, p_mesh_id);
 	}
+	Ref<Terrain3DMeshAsset> ma = _terrain->get_assets()->get_mesh_asset(p_mesh_id);
+	ma.is_valid() ? ma->set_instance_count(0) : void(); // Reset count for this mesh
 }
 
 // Frees a region's MMIs without touching its instance data. Region streaming
@@ -434,6 +514,13 @@ void Terrain3DInstancer::_destroy_mmi_by_location(const Vector2i &p_region_loc, 
 	LOG(DEBUG, "Deleting all MMIs in region: ", p_region_loc, " for mesh_id: ", p_mesh_id);
 	// Identify cells with matching mesh_id
 	HashSet<Vector2i> cells;
+	const ClusterState *state = _clusters.getptr(p_mesh_id);
+	const ClusterCellDict *cluster_cells = state ? state->cells.getptr(p_region_loc) : nullptr;
+	if (cluster_cells) {
+		for (const KeyValue<Vector2i, ClusterCell> &cell_entry : *cluster_cells) {
+			cells.insert(cell_entry.key);
+		}
+	}
 	if (_mmi_rids.has(p_region_loc)) {
 		MeshMMIDict &mesh_mmi_dict = _mmi_rids[p_region_loc];
 		for (const KeyValue<Vector2i, CellMMIDict> &mesh_entry : mesh_mmi_dict) {
@@ -458,6 +545,9 @@ void Terrain3DInstancer::_destroy_mmi_by_location(const Vector2i &p_region_loc, 
 }
 
 void Terrain3DInstancer::_destroy_mmi_by_cell(const Vector2i &p_region_loc, const int p_mesh_id, const Vector2i p_cell, const int p_lod) {
+	if (p_lod == INT32_MAX) {
+		_destroy_cluster_cell(p_mesh_id, p_region_loc, p_cell);
+	}
 	if (!_mmi_rids.has(p_region_loc)) {
 		return;
 	}
@@ -481,7 +571,7 @@ void Terrain3DInstancer::_destroy_mmi_by_cell(const Vector2i &p_region_loc, cons
 		RID &mmi = cell_mmi_dict[p_cell].first;
 		RID &mm = cell_mmi_dict[p_cell].second;
 		if (ma.is_valid() && mm.is_valid()) {
-			if (lod == _get_master_lod(ma)) {
+			if (lod == _get_master_lod(p_mesh_id, ma)) {
 				ma->update_instance_count(-_get_mm_instance_count(mm));
 			}
 		}
@@ -510,6 +600,303 @@ void Terrain3DInstancer::_destroy_mmi_by_cell(const Vector2i &p_region_loc, cons
 		// This invalidates mesh_mmi_dict here and for calling functions
 		_mmi_rids.erase(p_region_loc);
 	}
+}
+
+void Terrain3DInstancer::_set_tracking_probes(const bool p_enabled) {
+	SceneTree *tree = cast_to<SceneTree>(ObjectDB::get_instance(_probe_tree_id));
+	if ((tree != nullptr) == p_enabled) {
+		return;
+	}
+	const Callable added = callable_mp(this, &Terrain3DInstancer::_on_node_added);
+	const Callable removed = callable_mp(this, &Terrain3DInstancer::_on_node_removed);
+	_probes.clear();
+	_probe_tree_id = 0;
+	if (p_enabled) {
+		tree = _terrain->get_tree();
+		_probe_tree_id = tree->get_instance_id();
+		tree->connect("node_added", added);
+		tree->connect("node_removed", removed);
+		const TypedArray<Node> nodes = tree->get_root()->find_children("*", "ReflectionProbe", true, false);
+		for (int i = 0; i < nodes.size(); i++) {
+			_on_node_added(cast_to<Node>(nodes[i]));
+		}
+	} else {
+		tree->disconnect("node_added", added);
+		tree->disconnect("node_removed", removed);
+	}
+}
+
+void Terrain3DInstancer::_on_node_added(Node *p_node) {
+	if (cast_to<ReflectionProbe>(p_node)) {
+		_probes.insert(p_node->get_instance_id());
+	}
+}
+
+void Terrain3DInstancer::_on_node_removed(Node *p_node) {
+	if (cast_to<ReflectionProbe>(p_node)) {
+		_probes.erase(p_node->get_instance_id());
+	}
+}
+
+// Finds all cameras that see the terrain. Clusters are picked for only one
+std::vector<Terrain3DInstancer::ClusterViewer> Terrain3DInstancer::_get_viewers() const {
+	std::vector<ClusterViewer> viewers;
+	const Ref<World3D> world = _terrain->get_world_3d();
+	const TypedArray<Node> nodes = _terrain->get_tree()->get_nodes_in_group("_viewports"); // All of them, added by Godot
+	for (int i = 0; i < nodes.size(); i++) {
+		Viewport *viewport = cast_to<Viewport>(nodes[i]);
+		if (!viewport || viewport->is_3d_disabled()) {
+			continue;
+		}
+		if (const SubViewport *sub_viewport = cast_to<SubViewport>(viewport)) {
+			const SubViewportContainer *container = cast_to<SubViewportContainer>(sub_viewport->get_parent());
+			if (sub_viewport->get_update_mode() == SubViewport::UPDATE_DISABLED || (container && !container->is_visible_in_tree() && sub_viewport->get_update_mode() != SubViewport::UPDATE_ALWAYS)) {
+				continue;
+			}
+		}
+		const Window *window = cast_to<Window>(viewport);
+		if (window && !window->is_visible()) {
+			continue;
+		}
+		ClusterViewer viewer;
+		viewer.camera = viewport->get_camera_3d();
+		if (!viewer.camera || viewport->find_world_3d() != world) {
+			continue;
+		}
+		viewer.layers = viewer.camera->get_cull_mask();
+		const Ref<ViewportTexture> texture = viewport->get_texture();
+		viewer.height = MAX((texture.is_valid() ? real_t(texture->get_height()) : 1.f) * viewport->get_scaling_3d_scale(), 1.f);
+		viewer.is_xr = viewport->is_using_xr();
+		viewers.push_back(viewer);
+	}
+	return viewers;
+}
+
+// Returns why this mesh can't be drawn with clusters, or an empty string
+String Terrain3DInstancer::_get_cluster_problem(ClusterState &p_state, const std::vector<ClusterViewer> &p_viewers, const bool p_is_active) const {
+	const Ref<Terrain3DMeshAsset> &ma = p_state.asset;
+	if (!Terrain3DClusterRenderer::is_supported() || RS->get_current_rendering_method() != "forward_plus") {
+		return "Clusters need the Forward+ renderer";
+	}
+	if (!ma->is_enabled()) {
+		return "The mesh is disabled";
+	}
+	if (ma->get_generated_type() != Terrain3DMeshAsset::TYPE_NONE) {
+		return ma->get_cluster_problem(); // Never needs to build them
+	}
+	const uint32_t layers = ma->get_visibility_layers();
+	int viewer_count = 0;
+	for (const ClusterViewer &viewer : p_viewers) {
+		if (viewer.layers & layers) {
+			viewer_count += viewer.is_xr ? 2 : 1;
+		}
+	}
+	if (viewer_count > 1) {
+		return "More than one camera sees the mesh";
+	}
+	if (viewer_count == 0 && !p_is_active) {
+		return "No camera sees the mesh";
+	}
+	for (const uint64_t &id : _probes) {
+		const ReflectionProbe *probe = cast_to<ReflectionProbe>(ObjectDB::get_instance(id));
+		if (probe && probe->is_visible_in_tree() && (probe->get_cull_mask() & layers) && probe->get_world_3d() == _terrain->get_world_3d()) {
+			return "A reflection probe sees the mesh";
+		}
+	}
+	const Ref<Terrain3DClusterMesh> mesh = ma->request_cluster_mesh();
+	if (mesh.is_null()) {
+		return ma->is_building_clusters() ? "Building clusters" : "The mesh is missing";
+	}
+	if (const char *problem = ma->get_cluster_problem()) {
+		return problem;
+	}
+	p_state.mesh = mesh;
+	return String();
+}
+
+// Switches each mesh between clusters and MMIs. This only queues what to build, so must run before _process_queue()
+void Terrain3DInstancer::_update_cluster_modes(const std::vector<ClusterViewer> &p_viewers) {
+	const Ref<Terrain3DAssets> assets = _terrain->get_assets();
+	std::vector<int> mesh_ids;
+	for (const KeyValue<int, ClusterState> &clusters : _clusters) {
+		mesh_ids.push_back(clusters.key);
+	}
+	for (const int mesh_id : mesh_ids) {
+		ClusterState &state = _clusters[mesh_id];
+		const Ref<Terrain3DMeshAsset> ma = mesh_id < assets->get_mesh_count() ? assets->get_mesh_asset(mesh_id) : Ref<Terrain3DMeshAsset>();
+		const bool is_active = state.renderer.is_valid();
+		const bool is_used = ma.is_valid() && ma->get_use_clusters();
+		bool is_wanted = false;
+		if (is_used) {
+			const bool is_same = state.asset == ma;
+			state.asset = ma;
+			const Ref<Terrain3DClusterMesh> old_mesh = state.mesh;
+			state.status = _get_cluster_problem(state, p_viewers, is_active);
+			is_wanted = state.status.is_empty();
+			if (is_wanted) {
+				state.status = "Drawing clusters";
+			}
+			if (is_wanted == is_active && (!is_active || (is_same && old_mesh == state.mesh))) {
+				continue;
+			}
+		}
+		if (is_active || is_wanted) {
+			LOG(INFO, "Mesh ", mesh_id, is_wanted ? " starts" : " stops", " using clusters");
+			_destroy_mmi_by_mesh(mesh_id);
+			state.cells.clear();
+			state.renderer.unref();
+			if (is_wanted) {
+				state.renderer.instantiate();
+				state.renderer->set_scenario(_terrain->get_world_3d()->get_scenario());
+				state.renderer->set_cluster_mesh(state.mesh);
+			}
+			// Build the other kind in all regions, before drawing this frame
+			_queued_updates.insert(Pair<Vector2i, int>(V2I_MAX, mesh_id));
+			_queued_full_updates.insert(Pair<Vector2i, int>(V2I_MAX, mesh_id));
+		}
+		if (!is_used) {
+			_clusters.erase(mesh_id);
+		}
+	}
+}
+
+void Terrain3DInstancer::_update_cluster_cell(const int p_mesh_id, const Vector2i &p_region_loc, const Vector2i &p_cell, const TypedArray<Transform3D> &p_xforms, const PackedColorArray &p_colors, const bool p_modified) {
+	ClusterState &state = _clusters[p_mesh_id];
+	const Ref<Terrain3DMeshAsset> &ma = state.asset;
+	// Visibility ranges are measured to the center of a cell, which comes from this LOD
+	const Ref<Mesh> range_mesh = ma->get_mesh(ma->get_cast_shadows() == SHADOWS_ONLY ? ma->get_shadow_impostor() : 0);
+	const AABB mesh_aabb = ma->get_mesh(0)->get_aabb();
+	const AABB range_mesh_aabb = range_mesh.is_valid() ? range_mesh->get_aabb() : mesh_aabb;
+	ClusterCellDict &cells = state.cells[p_region_loc];
+	const ClusterCell *old_cell = cells.getptr(p_cell);
+	if (old_cell && !p_modified && old_cell->mesh_aabb == mesh_aabb && old_cell->range_mesh_aabb == range_mesh_aabb) {
+		return;
+	}
+	const int old_count = old_cell ? int(old_cell->instances.size()) : 0;
+	const int count = p_xforms.size();
+	ClusterCell &cell = cells[p_cell];
+	cell.mesh_aabb = mesh_aabb;
+	cell.range_mesh_aabb = range_mesh_aabb;
+	cell.instances.resize(count);
+	AABB range_aabb;
+	for (int i = 0; i < count; i++) {
+		const Transform3D t = p_xforms[i];
+		const AABB aabb = t.xform(mesh_aabb);
+		const AABB range = t.xform(range_mesh_aabb);
+		cell.aabb = i == 0 ? aabb : cell.aabb.merge(aabb);
+		range_aabb = i == 0 ? range : range_aabb.merge(range);
+		cell.instances[i] = Terrain3DClusterRenderer::make_instance(t, i < p_colors.size() ? p_colors[i] : COLOR_WHITE, V3_ZERO);
+	}
+	const Vector3 center = range_aabb.get_center();
+	for (Terrain3DClusterRenderer::GpuInstance &instance : cell.instances) {
+		for (int i = 0; i < 3; i++) {
+			instance.center[i] = float(center[i]);
+		}
+	}
+	state.dirty = true;
+	ma->update_instance_count(count - old_count);
+}
+
+void Terrain3DInstancer::_destroy_cluster_cell(const int p_mesh_id, const Vector2i &p_region_loc, const Vector2i &p_cell) {
+	ClusterState *state = _clusters.getptr(p_mesh_id);
+	ClusterCellDict *cells = state ? state->cells.getptr(p_region_loc) : nullptr;
+	const ClusterCell *cell = cells ? cells->getptr(p_cell) : nullptr;
+	if (!cell) {
+		return;
+	}
+	const int count = int(cell->instances.size());
+	cells->erase(p_cell);
+	if (cells->is_empty()) {
+		state->cells.erase(p_region_loc);
+	}
+	state->dirty = true;
+	state->asset->update_instance_count(-count);
+}
+
+// Sends the instances of all cells to the renderer
+void Terrain3DInstancer::_gather_clusters(ClusterState &p_state) {
+	size_t count = 0;
+	for (const KeyValue<Vector2i, ClusterCellDict> &region : p_state.cells) {
+		for (const KeyValue<Vector2i, ClusterCell> &cell : region.value) {
+			count += cell.value.instances.size();
+		}
+	}
+	PackedByteArray data;
+	data.resize(count * sizeof(Terrain3DClusterRenderer::GpuInstance));
+	Terrain3DClusterRenderer::GpuInstance *w = reinterpret_cast<Terrain3DClusterRenderer::GpuInstance *>(data.ptrw());
+	AABB aabb;
+	bool is_first = true;
+	for (const KeyValue<Vector2i, ClusterCellDict> &region : p_state.cells) {
+		// Regions are always on whole vertices, so this doesn't depend on the origin of the world
+		const Vector3 offset = _terrain->get_data()->region_to_world(region.key) - _terrain->get_data()->region_to_world(p_state.anchor);
+		const float o[3] = { float(offset.x), float(offset.y), float(offset.z) };
+		for (const KeyValue<Vector2i, ClusterCell> &cell : region.value) {
+			const AABB cell_aabb(cell.value.aabb.position + offset, cell.value.aabb.size);
+			aabb = is_first ? cell_aabb : aabb.merge(cell_aabb);
+			is_first = false;
+			for (const Terrain3DClusterRenderer::GpuInstance &source : cell.value.instances) {
+				*w = source;
+				for (int i = 0; i < 3; i++) {
+					w->transform[i * 4 + 3] += o[i];
+					w->center[i] += o[i];
+					const float *row = &source.inverse[i * 4];
+					w->inverse[i * 4 + 3] -= row[0] * o[0] + row[1] * o[1] + row[2] * o[2];
+				}
+				w++;
+			}
+		}
+	}
+	p_state.renderer->set_transform(Transform3D(Basis(), _terrain->get_data()->region_to_world(p_state.anchor)));
+	p_state.renderer->set_instance_data(data, aabb);
+	p_state.dirty = false;
+}
+
+void Terrain3DInstancer::_draw_clusters(const std::vector<ClusterViewer> &p_viewers) {
+	const Terrain3DData *data = _terrain->get_data();
+	for (KeyValue<int, ClusterState> &clusters : _clusters) {
+		ClusterState &state = clusters.value;
+		if (state.renderer.is_null()) {
+			continue;
+		}
+		const Ref<Terrain3DMeshAsset> &ma = state.asset;
+		const ClusterViewer *viewer = nullptr;
+		for (const ClusterViewer &v : p_viewers) {
+			if (v.layers & ma->get_visibility_layers()) {
+				viewer = &v;
+			}
+		}
+		const Vector3 camera_pos = viewer ? viewer->camera->get_camera_transform().origin : V3_ZERO;
+		if (viewer) {
+			const real_t max_distance = MAX(CLUSTER_ANCHOR_DISTANCE, 2.f * _terrain->get_region_size() * _terrain->get_vertex_spacing());
+			const Vector3 distance = camera_pos - data->region_to_world(state.anchor);
+			if (MAX(Math::abs(distance.x), Math::abs(distance.z)) > max_distance) {
+				state.anchor = data->get_region_location(camera_pos);
+				state.dirty = true;
+			}
+		}
+		// These do nothing if nothing changed
+		state.renderer->set_cast_shadows(ma->get_cast_shadows());
+		state.renderer->set_layers(ma->get_visibility_layers());
+		state.renderer->set_materials(ma->get_cluster_materials());
+		state.renderer->set_visibility_range(ma->get_lod_range_end(ma->get_last_lod()), ma->get_lod_range_begin(ma->get_shadow_impostor()), ma->get_lod_range_end(ma->get_last_shadow_lod()));
+		if (state.dirty) {
+			_gather_clusters(state);
+		}
+		if (state.renderer->is_full() && state.renderer->get_max_clusters() < CLUSTER_MAX_DRAWS) {
+			state.renderer->set_max_clusters(state.renderer->get_max_clusters() * 2);
+		}
+		if (viewer) {
+			// The size of a pixel at a distance of 1, or at any distance if orthographic
+			const real_t error = CLUSTER_PIXEL_ERROR * 2.f / (viewer->camera->get_camera_projection().columns[1][1] * viewer->height);
+			const bool is_orthogonal = viewer->camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL;
+			state.renderer->update(camera_pos, is_orthogonal ? 0.f : error, is_orthogonal ? error : 0.f);
+		}
+	}
+}
+
+void Terrain3DInstancer::_clear_cluster_states() {
+	_clusters.clear();
+	_set_tracking_probes(false);
 }
 
 void Terrain3DInstancer::_backup_region(const Ref<Terrain3DRegion> &p_region) {
@@ -672,7 +1059,37 @@ void Terrain3DInstancer::initialize(Terrain3D *p_terrain) {
 	update_mmis();
 }
 
+int Terrain3DInstancer::get_mmi_region_count() const {
+	HashSet<Vector2i> regions;
+	for (const KeyValue<Vector2i, MeshMMIDict> &region : _mmi_rids) {
+		regions.insert(region.key);
+	}
+	for (const KeyValue<int, ClusterState> &clusters : _clusters) {
+		for (const KeyValue<Vector2i, ClusterCellDict> &region : clusters.value.cells) {
+			regions.insert(region.key);
+		}
+	}
+	return int(regions.size());
+}
+
+// Says why clusters aren't drawn, for a mesh asset that uses them
+String Terrain3DInstancer::get_cluster_status(const int p_mesh_id) const {
+	const ClusterState *state = _clusters.getptr(p_mesh_id);
+	return state ? state->status : String("Not used");
+}
+
+Ref<Terrain3DClusterRenderer> Terrain3DInstancer::get_cluster_renderer(const int p_mesh_id) const {
+	const ClusterState *state = _clusters.getptr(p_mesh_id);
+	return state ? state->renderer : Ref<Terrain3DClusterRenderer>();
+}
+
 void Terrain3DInstancer::destroy() {
+	_destroy_mmis();
+	_clear_cluster_states();
+}
+
+// Keeps the cluster renderers, but without instances
+void Terrain3DInstancer::_destroy_mmis() {
 	IS_DATA_INIT(VOID);
 	_queued_updates.clear();
 	_queued_full_updates.clear();
@@ -1448,10 +1865,7 @@ void Terrain3DInstancer::_queue_update(const int p_mesh_id, const Vector2i &p_re
 		_queued_updates.clear();
 		_queued_full_updates.clear();
 		_queued_updates.insert(Pair<Vector2i, int>(V2I_MAX, -2));
-		if (!RS->is_connected("frame_pre_draw", callable_mp(this, &Terrain3DInstancer::_process_updates))) {
-			LOG(DEBUG, "Connecting to RS::frame_pre_draw signal");
-			RS->connect("frame_pre_draw", callable_mp(this, &Terrain3DInstancer::_process_updates));
-		}
+		_connect_updates();
 		return;
 	}
 	// If already set to destroy, build all, quit
@@ -1476,10 +1890,7 @@ void Terrain3DInstancer::_queue_update(const int p_mesh_id, const Vector2i &p_re
 	if (!p_modified_only) {
 		_queued_full_updates.insert(Pair<Vector2i, int>(p_region_loc, mesh_id));
 	}
-	if (!RS->is_connected("frame_pre_draw", callable_mp(this, &Terrain3DInstancer::_process_updates))) {
-		LOG(DEBUG, "Connecting to RS::frame_pre_draw signal");
-		RS->connect("frame_pre_draw", callable_mp(this, &Terrain3DInstancer::_process_updates));
-	}
+	_connect_updates();
 }
 
 ///////////////////////////
@@ -1501,6 +1912,9 @@ void Terrain3DInstancer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("remove_instances", "global_position", "params"), &Terrain3DInstancer::remove_instances);
 	ClassDB::bind_method(D_METHOD("destroy_mmis_by_region", "region_location"), &Terrain3DInstancer::destroy_mmis_by_region);
 	ClassDB::bind_method(D_METHOD("get_mmi_region_count"), &Terrain3DInstancer::get_mmi_region_count);
+	ClassDB::bind_method(D_METHOD("is_drawing_clusters", "mesh_id"), &Terrain3DInstancer::is_drawing_clusters);
+	ClassDB::bind_method(D_METHOD("get_cluster_status", "mesh_id"), &Terrain3DInstancer::get_cluster_status);
+	ClassDB::bind_method(D_METHOD("get_cluster_renderer", "mesh_id"), &Terrain3DInstancer::get_cluster_renderer);
 	ClassDB::bind_method(D_METHOD("add_multimesh", "mesh_id", "multimesh", "transform", "update"), &Terrain3DInstancer::add_multimesh, DEFVAL(Transform3D()), DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("add_transforms", "mesh_id", "transforms", "colors", "update"), &Terrain3DInstancer::add_transforms, DEFVAL(PackedColorArray()), DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("append_location", "region_location", "mesh_id", "transforms", "colors", "update"), &Terrain3DInstancer::append_location, DEFVAL(true));

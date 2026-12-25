@@ -4,6 +4,7 @@
 #define TERRAIN3D_INSTANCER_CLASS_H
 
 #include "constants.h"
+#include "terrain_3d_cluster_renderer.h"
 #include "terrain_3d_mesh_asset.h"
 #include "terrain_3d_region.h"
 
@@ -57,12 +58,50 @@ private:
 	// update just the cells marked modified, leaving existing MMIs of unchanged cells as they are.
 	V2IIntPair _queued_full_updates;
 
+	// Meshes with Terrain3DMeshAsset::use_clusters are drawn by one Terrain3DClusterRenderer each, instead of the MMIs
+	// above. Each frame decides which of the two can draw the mesh, and switching destroys one and builds the other from
+	// region data before anything is drawn. If the mesh has a shadow impostor, that LOD still uses MMIs
+	static constexpr real_t CLUSTER_PIXEL_ERROR = 1.f; // On screen, by which simplified clusters may be wrong
+	static constexpr real_t CLUSTER_ANCHOR_DISTANCE = 4096.f;
+	static constexpr int CLUSTER_MAX_DRAWS = 1 << 21; // Uses up to 160MB for each list
+
+	struct ClusterCell {
+		std::vector<Terrain3DClusterRenderer::GpuInstance> instances; // Relative to the region
+		AABB aabb;
+		AABB mesh_aabb;
+		AABB range_mesh_aabb;
+	};
+	using ClusterCellDict = HashMap<Vector2i, ClusterCell>;
+	struct ClusterState {
+		Ref<Terrain3DMeshAsset> asset;
+		Ref<Terrain3DClusterMesh> mesh;
+		Ref<Terrain3DClusterRenderer> renderer; // Only while clusters are drawn
+		HashMap<Vector2i, ClusterCellDict> cells; // _cells{region_loc} -> cell{v2i} -> instances
+		Vector2i anchor; // Region the renderer is positioned at. Keeps numbers sent to the GPU small
+		bool dirty = false; // Send cells to the renderer
+		String status;
+	};
+	HashMap<int, ClusterState> _clusters; // From mesh_id
+
+	struct ClusterViewer {
+		Camera3D *camera = nullptr;
+		uint32_t layers = 0;
+		real_t height = 1.f; // In pixels
+		bool is_xr = false;
+	};
+	// Reflection probes see the terrain from elsewhere, so must be known. Searching for them every frame is too slow
+	HashSet<uint64_t> _probes;
+	uint64_t _probe_tree_id = 0;
+
 	InstancerMode _mode = NORMAL;
 	LocalVector<uint32_t> _density_counters;
 
 	uint32_t _update_density_count(const uint32_t p_id, const real_t p_density);
-	int _get_master_lod(const Ref<Terrain3DMeshAsset> &p_ma);
+	int _get_master_lod(const int p_mesh_id, const Ref<Terrain3DMeshAsset> &p_ma) const;
+	void _connect_updates();
 	void _process_updates();
+	void _process_queue();
+	void _destroy_mmis();
 	void _update_mmi_by_region(const Terrain3DRegion *p_region, const int p_mesh_id, const bool p_modified_only = false);
 	void _queue_update(const int p_mesh_id, const Vector2i &p_region_loc, const bool p_rebuild, const bool p_modified_only);
 	void _set_mmi_lod_ranges(RID p_mmi, const Ref<Terrain3DMeshAsset> &p_ma, const int p_lod);
@@ -71,6 +110,18 @@ private:
 	void _destroy_mmi_by_mesh(const int p_mesh_id);
 	void _destroy_mmi_by_location(const Vector2i &p_region_loc, const int p_mesh_id);
 	void _destroy_mmi_by_cell(const Vector2i &p_region_loc, const int p_mesh_id, const Vector2i p_cell, const int p_lod = INT32_MAX);
+	bool _has_active_clusters(const int p_mesh_id) const;
+	void _update_cluster_modes(const std::vector<ClusterViewer> &p_viewers);
+	void _update_cluster_cell(const int p_mesh_id, const Vector2i &p_region_loc, const Vector2i &p_cell, const TypedArray<Transform3D> &p_xforms, const PackedColorArray &p_colors, const bool p_modified);
+	void _destroy_cluster_cell(const int p_mesh_id, const Vector2i &p_region_loc, const Vector2i &p_cell);
+	void _gather_clusters(ClusterState &p_state);
+	void _draw_clusters(const std::vector<ClusterViewer> &p_viewers);
+	void _clear_cluster_states();
+	std::vector<ClusterViewer> _get_viewers() const;
+	String _get_cluster_problem(ClusterState &p_state, const std::vector<ClusterViewer> &p_viewers, const bool p_is_active) const;
+	void _set_tracking_probes(const bool p_enabled);
+	void _on_node_added(Node *p_node);
+	void _on_node_removed(Node *p_node);
 	void _backup_region(const Ref<Terrain3DRegion> &p_region);
 	RID _create_multimesh(const int p_mesh_id, const int p_lod, const TypedArray<Transform3D> &p_xforms = TypedArray<Transform3D>(), const PackedColorArray &p_colors = PackedColorArray());
 	void _set_multimesh_mesh(const RID &p_mm, const Ref<Mesh> &p_mesh, const TypedArray<Transform3D> &p_xforms);
@@ -87,7 +138,10 @@ public:
 	void initialize(Terrain3D *p_terrain);
 	void destroy();
 	void destroy_mmis_by_region(const Vector2i &p_region_loc);
-	int get_mmi_region_count() const { return (int)_mmi_rids.size(); }
+	int get_mmi_region_count() const;
+	bool is_drawing_clusters(const int p_mesh_id) const { return _has_active_clusters(p_mesh_id); }
+	String get_cluster_status(const int p_mesh_id) const;
+	Ref<Terrain3DClusterRenderer> get_cluster_renderer(const int p_mesh_id) const;
 
 	void clear_by_mesh(const int p_mesh_id);
 	void clear_by_location(const Vector2i &p_region_loc, const int p_mesh_id);
@@ -135,8 +189,17 @@ inline uint32_t Terrain3DInstancer::_update_density_count(const uint32_t p_id, c
 	return uint32_t(p_density);
 }
 
+inline bool Terrain3DInstancer::_has_active_clusters(const int p_mesh_id) const {
+	const ClusterState *state = _clusters.getptr(p_mesh_id);
+	return state && state->renderer.is_valid();
+}
+
 // Use lod0 to track instance counter and set AABB, but in shadows_only lod0 doesn't exist
-inline int Terrain3DInstancer::_get_master_lod(const Ref<Terrain3DMeshAsset> &p_ma) {
+// Clusters do both themselves, so then no LOD does
+inline int Terrain3DInstancer::_get_master_lod(const int p_mesh_id, const Ref<Terrain3DMeshAsset> &p_ma) const {
+	if (_has_active_clusters(p_mesh_id)) {
+		return INT32_MIN;
+	}
 	if (p_ma.is_valid() && p_ma->get_cast_shadows() == SHADOWS_ONLY) {
 		return p_ma->get_shadow_impostor();
 	}
