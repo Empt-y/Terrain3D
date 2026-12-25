@@ -3,6 +3,8 @@
 #ifndef TERRAIN3D_ASSETS_CLASS_H
 #define TERRAIN3D_ASSETS_CLASS_H
 
+#include <deque>
+
 #include "constants.h"
 #include "generated_texture.h"
 #include "terrain_3d_mesh_asset.h"
@@ -51,6 +53,12 @@ private:
 	RID _fill_light;
 	RID _fill_light_instance;
 	RID _mesh_instance;
+	struct ThumbnailRequest {
+		Ref<Terrain3DMeshAsset> asset;
+		Vector2i size;
+	};
+	std::deque<ThumbnailRequest> _thumbnail_queue;
+	Ref<Terrain3DMeshAsset> _pending_thumbnail;
 
 	void _swap_ids(const AssetType p_type, const int p_src_id, const int p_dst_id);
 	void _set_asset_list(const AssetType p_type, const TypedArray<Terrain3DAssetResource> &p_list);
@@ -60,6 +68,8 @@ private:
 	void _update_texture_settings();
 	void _update_mesh(const int p_id);
 	void _setup_thumbnail_creation();
+	void _process_thumbnail();
+	void _assign_thumbnail();
 
 public:
 	Terrain3DAssets() {}

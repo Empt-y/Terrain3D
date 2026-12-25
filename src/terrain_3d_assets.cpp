@@ -427,6 +427,82 @@ void Terrain3DAssets::_setup_thumbnail_creation() {
 	RS->instance_set_scenario(_mesh_instance, _scenario);
 }
 
+// Draws the next thumbnail along with the current frame. Called before drawing, while any are queued
+// Adapted from godot\editor\plugins\editor_preview_plugins.cpp:EditorMeshPreviewPlugin
+void Terrain3DAssets::_process_thumbnail() {
+	Ref<Mesh> mesh;
+	ThumbnailRequest request;
+	while (mesh.is_null() && !_thumbnail_queue.empty()) {
+		request = _thumbnail_queue.front();
+		_thumbnail_queue.pop_front();
+		mesh = request.asset->get_mesh(0);
+		if (mesh.is_null()) {
+			LOG(ERROR, request.asset->get_id(), ": Mesh is null, skipping");
+		}
+	}
+	if (mesh.is_null()) {
+		RS->disconnect("frame_pre_draw", callable_mp(this, &Terrain3DAssets::_process_thumbnail));
+		return;
+	}
+	const Ref<Terrain3DMeshAsset> &ma = request.asset;
+	LOG(EXTREME, ma->get_id(), ": Drawing thumbnail for mesh: ", mesh);
+	RS->instance_set_base(_mesh_instance, mesh->get_rid());
+
+	// Setup material
+	Ref<Material> mat = ma->get_material_override();
+	RID rid = mat.is_valid() ? mat->get_rid() : RID();
+	RS->instance_geometry_set_material_override(_mesh_instance, rid);
+	mat = ma->get_material_overlay();
+	rid = mat.is_valid() ? mat->get_rid() : RID();
+	RS->instance_geometry_set_material_overlay(_mesh_instance, rid);
+
+	// Setup scene
+	AABB aabb = mesh->get_aabb();
+	Vector3 ofs = aabb.get_center();
+	aabb.position -= ofs;
+	Transform3D xform;
+	xform.basis = Basis().rotated(V3_UP, -Math::PI * 0.125f);
+	xform.basis = Basis().rotated(Vector3(1.f, 0.f, 0.f), Math::PI * 0.125f) * xform.basis;
+	AABB rot_aabb = xform.xform(aabb);
+	real_t m = MAX(rot_aabb.size.x, rot_aabb.size.y) * 0.5f;
+	if (m == 0.f) {
+		m = 1.f;
+	}
+	m = .5f / m;
+	xform.basis.scale(V3(m));
+	xform.origin = -xform.basis.xform(ofs);
+	xform.origin.z -= rot_aabb.size.z * 2.f;
+	RS->instance_set_transform(_mesh_instance, xform);
+
+	// Capture image once drawn
+	RS->viewport_set_size(_viewport, request.size.x, request.size.y);
+	RS->viewport_set_update_mode(_viewport, RenderingServer::VIEWPORT_UPDATE_ONCE);
+	_pending_thumbnail = ma;
+	const Callable assign = callable_mp(this, &Terrain3DAssets::_assign_thumbnail);
+	if (!RS->is_connected("frame_post_draw", assign)) {
+		RS->connect("frame_post_draw", assign);
+	}
+}
+
+// Retrieves the thumbnail drawn this frame
+void Terrain3DAssets::_assign_thumbnail() {
+	RS->disconnect("frame_post_draw", callable_mp(this, &Terrain3DAssets::_assign_thumbnail));
+	RS->instance_set_base(_mesh_instance, RID()); // Clear mesh
+	const Ref<Terrain3DMeshAsset> ma = _pending_thumbnail;
+	_pending_thumbnail.unref();
+	if (ma.is_null()) {
+		return;
+	}
+	Ref<Image> img = RS->texture_2d_get(_viewport_texture);
+	if (img.is_null()) {
+		LOG(ERROR, "_viewport_texture is null. Couldn't create thumbnail picture");
+		return;
+	}
+	LOG(EXTREME, ma->get_id(), ": Retrieving image: ", img, " size: ", img->get_size(), " format: ", img->get_format());
+	ma->set_thumbnail(ImageTexture::create_from_image(img));
+	emit_signal("thumbnail_updated", ma->get_id());
+}
+
 ///////////////////////////
 // Public Functions
 ///////////////////////////
@@ -468,6 +544,16 @@ void Terrain3DAssets::destroy() {
 	_texture_uv_scales.clear();
 	_texture_detiles.clear();
 
+	_thumbnail_queue.clear();
+	_pending_thumbnail.unref();
+	const Callable process = callable_mp(this, &Terrain3DAssets::_process_thumbnail);
+	if (RS->is_connected("frame_pre_draw", process)) {
+		RS->disconnect("frame_pre_draw", process);
+	}
+	const Callable assign = callable_mp(this, &Terrain3DAssets::_assign_thumbnail);
+	if (RS->is_connected("frame_post_draw", assign)) {
+		RS->disconnect("frame_post_draw", assign);
+	}
 	if (_scenario.is_valid()) {
 		RS->free_rid(_mesh_instance);
 		RS->free_rid(_fill_light_instance);
@@ -569,9 +655,9 @@ void Terrain3DAssets::set_mesh_list(const TypedArray<Terrain3DMeshAsset> &p_mesh
 }
 
 // p_id = -1 for all meshes
-// Adapted from godot\editor\plugins\editor_preview_plugins.cpp:EditorMeshPreviewPlugin
+// Draws one per frame, then emits thumbnail_updated for each
 void Terrain3DAssets::create_mesh_thumbnails(const int p_id, const Vector2i &p_size, const bool p_force) {
-	LOG(INFO, "Creating mesh thumbnails for ID: ", p_id, ", size: ", p_size);
+	LOG(INFO, "Queuing mesh thumbnails for ID: ", p_id, ", size: ", p_size);
 	int max = get_mesh_count();
 	if (p_id < -1 || p_id >= max) {
 		return;
@@ -589,10 +675,9 @@ void Terrain3DAssets::create_mesh_thumbnails(const int p_id, const Vector2i &p_s
 	}
 	Vector2i size = CLAMP(p_size, V2I(2), V2I(4096));
 
-	LOG(DEBUG, "Creating thumbnails for ids: ", start, " through ", end - 1);
+	LOG(DEBUG, "Queuing thumbnails for ids: ", start, " through ", end - 1);
 	for (int i = start; i < end; i++) {
 		Ref<Terrain3DMeshAsset> ma = get_mesh_asset(i);
-		LOG(EXTREME, i, ": Getting Terrain3DMeshAsset: ", ptr_to_str(*ma));
 		if (ma.is_null()) {
 			LOG(ERROR, i, ": Terrain3DMeshAsset is null, skipping");
 			continue;
@@ -601,56 +686,22 @@ void Terrain3DAssets::create_mesh_thumbnails(const int p_id, const Vector2i &p_s
 			LOG(EXTREME, "Thumbnail already generated, skipping");
 			continue;
 		}
-		// Setup mesh
-		Ref<Mesh> mesh = ma->get_mesh(0);
-		LOG(EXTREME, i, ": Getting Mesh 0: ", mesh);
-		if (mesh.is_null()) {
-			LOG(ERROR, i, ": Mesh is null, skipping");
-			continue;
+		bool queued = false;
+		for (ThumbnailRequest &request : _thumbnail_queue) {
+			if (request.asset == ma) {
+				request.size = size;
+				queued = true;
+				break;
+			}
 		}
-		RS->instance_set_base(_mesh_instance, mesh->get_rid());
-
-		// Setup material
-		Ref<Material> mat = ma->get_material_override();
-		RID rid = mat.is_valid() ? mat->get_rid() : RID();
-		RS->instance_geometry_set_material_override(_mesh_instance, rid);
-		mat = ma->get_material_overlay();
-		rid = mat.is_valid() ? mat->get_rid() : RID();
-		RS->instance_geometry_set_material_overlay(_mesh_instance, rid);
-
-		// Setup scene
-		AABB aabb = mesh->get_aabb();
-		Vector3 ofs = aabb.get_center();
-		aabb.position -= ofs;
-		Transform3D xform;
-		xform.basis = Basis().rotated(V3_UP, -Math::PI * 0.125f);
-		xform.basis = Basis().rotated(Vector3(1.f, 0.f, 0.f), Math::PI * 0.125f) * xform.basis;
-		AABB rot_aabb = xform.xform(aabb);
-		real_t m = MAX(rot_aabb.size.x, rot_aabb.size.y) * 0.5f;
-		if (m == 0.f) {
-			m = 1.f;
-		}
-		m = .5f / m;
-		xform.basis.scale(V3(m));
-		xform.origin = -xform.basis.xform(ofs);
-		xform.origin.z -= rot_aabb.size.z * 2.f;
-		RS->instance_set_transform(_mesh_instance, xform);
-
-		// Capture image
-		RS->viewport_set_size(_viewport, size.x, size.y);
-		RS->viewport_set_update_mode(_viewport, RenderingServer::VIEWPORT_UPDATE_ONCE);
-		RS->force_draw();
-
-		Ref<Image> img = RS->texture_2d_get(_viewport_texture);
-		RS->instance_set_base(_mesh_instance, RID()); // Clear mesh
-		if (img.is_valid()) {
-			LOG(EXTREME, i, ": Retrieving image: ", img, " size: ", img->get_size(), " format: ", img->get_format());
-			ma->set_thumbnail(ImageTexture::create_from_image(img));
-		} else {
-			LOG(ERROR, "_viewport_texture is null. Couldn't create thumbnail picture");
+		if (!queued) {
+			_thumbnail_queue.push_back({ ma, size });
 		}
 	}
-	return;
+	const Callable process = callable_mp(this, &Terrain3DAssets::_process_thumbnail);
+	if (!_thumbnail_queue.empty() && !RS->is_connected("frame_pre_draw", process)) {
+		RS->connect("frame_pre_draw", process);
+	}
 }
 
 void Terrain3DAssets::update_mesh_list() {
@@ -728,6 +779,7 @@ void Terrain3DAssets::_bind_methods() {
 			PropertyInfo(Variant::INT, "type"),
 			PropertyInfo(Variant::INT, "old_id"),
 			PropertyInfo(Variant::INT, "new_id")));
+	ADD_SIGNAL(MethodInfo("thumbnail_updated", PropertyInfo(Variant::INT, "id")));
 
 	ClassDB::bind_method(D_METHOD("set_texture_asset", "id", "texture"), &Terrain3DAssets::set_texture_asset);
 	ClassDB::bind_method(D_METHOD("get_texture_asset", "id"), &Terrain3DAssets::get_texture_asset);

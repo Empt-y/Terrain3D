@@ -176,6 +176,12 @@
 				Emitted when this list is updated due to changes in the texture slots, or the files or settings of any [Terrain3DTextureAsset].
 			</description>
 		</signal>
+		<signal name="thumbnail_updated">
+			<param index="0" name="id" type="int" />
+			<description>
+				Emitted after a thumbnail requested by [method create_mesh_thumbnails] has been drawn, with the ID of the mesh asset.
+			</description>
+		</signal>
 	</signals>
 	<constants>
 		<constant name="TYPE_TEXTURE" value="0" enum="AssetType">

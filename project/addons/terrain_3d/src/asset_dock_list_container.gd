@@ -292,6 +292,12 @@ func update_resource(p_resource: Resource, p_id: int) -> void:
 			plugin.terrain.assets.set_mesh_asset(p_id, p_resource)
 
 
+func _on_thumbnail_updated(p_id: int) -> void:
+	for entry: Terrain3DListEntry in _entries:
+		if entry.resource and entry.resource.id == p_id:
+			entry.queue_redraw()
+
+
 func _on_resource_changed(p_resource: Resource, p_id: int) -> void:
 	if not p_resource:
 		return
