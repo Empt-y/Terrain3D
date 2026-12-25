@@ -2,6 +2,7 @@
 # Terrain Generation for Terrain3D
 extends Node
 
+const DialogUtil: Script = preload("res://addons/terrain_3d/src/dialog_util.gd")
 const TERRAIN_GENERATION: String = "res://addons/terrain_3d/menu/terrain_generation.tscn"
 const PREVIEW_SIZE: int = 256
 
@@ -62,7 +63,7 @@ func generate_terrain_popup() -> void:
 
 
 func _on_close_requested() -> void:
-	dialog.queue_free()
+	DialogUtil.free_dialog(dialog)
 	dialog = null
 
 
@@ -93,8 +94,8 @@ func _on_confirmed() -> void:
 	confirm.confirmed.connect(func():
 		if is_instance_valid(terrain):
 			generate(terrain, noise, height, regions, region_size)
-		confirm.queue_free())
-	confirm.canceled.connect(confirm.queue_free)
+		DialogUtil.free_dialog(confirm))
+	confirm.canceled.connect(DialogUtil.free_dialog.bind(confirm))
 	EditorInterface.popup_dialog_centered(confirm)
 
 

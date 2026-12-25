@@ -6,6 +6,7 @@
 @tool
 extends PanelContainer
 
+const DialogUtil: Script = preload("res://addons/terrain_3d/src/dialog_util.gd")
 const RegionMapControl: Script = preload("res://addons/terrain_3d/src/region_map_control.gd")
 const REFRESH_INTERVAL: float = 0.25
 
@@ -80,8 +81,8 @@ func _on_edits_flushed(p_count: int) -> void:
 		p_count, "" if p_count == 1 else "s"]
 	add_child(dialog)
 	dialog.popup_centered()
-	dialog.confirmed.connect(dialog.queue_free)
-	dialog.canceled.connect(dialog.queue_free)
+	dialog.confirmed.connect(DialogUtil.free_dialog.bind(dialog))
+	dialog.canceled.connect(DialogUtil.free_dialog.bind(dialog))
 
 
 # Editor tool node: the editor drives _process, so poll the streaming state on an

@@ -4,6 +4,8 @@
 extends ConfirmationDialog
 class_name Terrain3DTexturePairImportDialog
 
+const DialogUtil: Script = preload("res://addons/terrain_3d/src/dialog_util.gd")
+
 var plugin: EditorPlugin
 
 var _rows: Array[Dictionary] = []
@@ -19,8 +21,8 @@ func _init() -> void:
 	# Non-modal: let the user drag files in from the FileSystem dock while this is open
 	exclusive = false
 	confirmed.connect(_on_import)
-	canceled.connect(queue_free)
-	close_requested.connect(queue_free)
+	canceled.connect(DialogUtil.free_dialog.bind(self))
+	close_requested.connect(DialogUtil.free_dialog.bind(self))
 	_build_ui()
 
 
@@ -193,7 +195,7 @@ func _on_import() -> void:
 			new_assets.push_back(ta)
 	if not new_assets.is_empty() and plugin and plugin.asset_dock:
 		plugin.asset_dock.texture_list.add_assets(new_assets)
-	queue_free()
+	DialogUtil.free_dialog(self)
 
 
 ##############################################################
