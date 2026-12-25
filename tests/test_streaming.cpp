@@ -1,6 +1,7 @@
 // Copyright © 2023-2026 Cory Petkovsek, Roope Palmroos, and Contributors.
 
 #include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/resource_saver.hpp>
 
@@ -20,6 +21,11 @@ namespace {
 constexpr int SIZE = 64;
 constexpr int EXTENT = 3; // Regions from -3 to 3
 const char *DIR = "user://terrain3d_tests_streaming";
+
+// The dummy renderer used by --headless doesn't store shader parameters or textures to read back
+bool can_read_back() {
+	return DisplayServer::get_singleton()->get_name() != "headless";
+}
 
 // Moves the target to the center of a region, given without the origin offset, and streams until idle
 void stream_to(Terrain3D *p_terrain, Node3D *p_target, const Vector2i &p_region_loc) {
@@ -55,8 +61,12 @@ void check_window(Terrain3D *p_terrain, const Vector2i &p_center, const int p_li
 	for (const Vector2i &loc : locations) {
 		const Vector2i vgrid = loc * SIZE + Vector2i(7, 21);
 		wrong_heights += std::abs(data->get_height(data->vgrid_to_world(vgrid)) - test_height(vgrid)) > .001f;
+		if (!can_read_back()) {
+			continue;
+		}
 		// The shader reads the layer from the map, then the location of that layer
-		const int layer = shader_map[Terrain3DData::get_region_map_index(loc)] - 1;
+		const int map_index = Terrain3DData::get_region_map_index(loc);
+		const int layer = map_index < shader_map.size() ? shader_map[map_index] - 1 : -1;
 		wrong_layers += layer < 0 || layer >= shader_locations.size() || shader_locations[layer] != Vector2(loc);
 	}
 	if (missing > 0 || wrong_heights > 0 || wrong_layers > 0) {
@@ -163,8 +173,12 @@ void test_streaming(Terrain3D *p_terrain) {
 	terrain->set_color_map_enabled(true);
 	EXPECT_TRUE(data->get_color_maps_rid().is_valid());
 	const int layer = data->get_region_id(V2I_ZERO);
-	const Ref<Image> layer_image = RenderingServer::get_singleton()->texture_2d_layer_get(data->get_color_maps_rid(), layer);
-	EXPECT_TRUE(layer_image.is_valid() && layer_image->get_pixel(5, 5).g < .01f);
+	if (can_read_back()) {
+		const Ref<Image> layer_image = RenderingServer::get_singleton()->texture_2d_layer_get(data->get_color_maps_rid(), layer);
+		EXPECT_TRUE(layer_image.is_valid() && layer_image->get_pixel(5, 5).g < .01f);
+	} else {
+		UtilityFunctions::print("  Skipped shader tables and textures, which can't be read back with --headless");
+	}
 
 	// Remove a region, which mustn't stream in again, then add it back
 	stream_to(terrain, target, V2I_ZERO);
