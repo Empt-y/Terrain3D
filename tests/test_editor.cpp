@@ -166,6 +166,13 @@ void test_slope_filter(Terrain3D *p_terrain) {
 	EXPECT_EQ(base_at(15.f), 1);
 	EXPECT_EQ(base_at(29.f), 1);
 	EXPECT_EQ(base_at(31.f), 0);
+
+	// Read only mode ignores the tools
+	data->get_region(V2I_ZERO)->get_color_map()->fill(COLOR_ROUGHNESS);
+	p_terrain->set_dev_mode(Terrain3D::READ_ONLY);
+	paint(editor, Terrain3DEditor::COLOR, Vector2(0.f, 90.f));
+	EXPECT_NEAR(data->get_color(Vector3(32.5f, 0.f, 32.5f)).r, 1.f, .01f);
+	p_terrain->set_dev_mode(Terrain3D::NORMAL);
 	memdelete(editor);
 }
 
