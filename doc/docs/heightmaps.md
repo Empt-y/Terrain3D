@@ -22,6 +22,8 @@ There are also asset packs for game engines like Unreal Engine or Unity that com
 
 ## Heightmap Generators
 
+For a quick start, select `Terrain3D / Generate Terrain...` at the top of the viewport to create a terrain from noise. This replaces all regions of the selected terrain, and asks first if there are any. Files are only changed when the scene is saved.
+
 You can use software to generate heightmaps, and in some cases, texture layout maps (aka splat maps, index maps, or our word: control maps). You must look through the documentation of your program to determine what formats and bit depth they export, and convert if necessary.
 
 ### Free or Open Source

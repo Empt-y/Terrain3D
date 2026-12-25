@@ -1,0 +1,170 @@
+[gd_scene format=3 uid="uid://c04wuoe5k7oq6"]
+
+[ext_resource type="Shader" uid="uid://bfyq22k30khqd" path="res://addons/terrain_3d/menu/terrain_generation.gdshader" id="1"]
+[ext_resource type="Script" uid="uid://b7qb3n8btnjmc" path="res://addons/terrain_3d/menu/terrain_generation_preview.gd" id="2"]
+
+[sub_resource type="ProceduralSkyMaterial" id="SkyMaterial"]
+
+[sub_resource type="Sky" id="Sky"]
+sky_material = SubResource("SkyMaterial")
+
+[sub_resource type="Environment" id="Environment"]
+background_mode = 2
+sky = SubResource("Sky")
+
+[sub_resource type="ShaderMaterial" id="Material"]
+shader = ExtResource("1")
+
+[sub_resource type="PlaneMesh" id="Mesh"]
+resource_local_to_scene = true
+material = SubResource("Material")
+size = Vector2(1, 1)
+subdivide_width = 255
+subdivide_depth = 255
+custom_aabb = AABB(-1, -2, -1, 2, 4, 2)
+
+[node name="TerrainGeneration" type="ConfirmationDialog"]
+title = "Generate Terrain"
+initial_position = 1
+size = Vector2i(780, 440)
+min_size = Vector2i(780, 440)
+ok_button_text = "Generate"
+
+[node name="Margin" type="MarginContainer" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 8.0
+offset_top = 8.0
+offset_right = -8.0
+offset_bottom = -49.0
+
+[node name="HBox" type="HBoxContainer" parent="Margin"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="Settings" type="VBoxContainer" parent="Margin/HBox"]
+layout_mode = 2
+
+[node name="HeightLabel" type="Label" parent="Margin/HBox/Settings"]
+layout_mode = 2
+text = "Height"
+
+[node name="HeightSlider" type="HSlider" parent="Margin/HBox/Settings"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(256, 0)
+layout_mode = 2
+min_value = 1.0
+max_value = 1000.0
+step = 1.0
+value = 100.0
+
+[node name="FrequencyLabel" type="Label" parent="Margin/HBox/Settings"]
+layout_mode = 2
+text = "Frequency"
+
+[node name="FrequencySlider" type="HSlider" parent="Margin/HBox/Settings"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(256, 0)
+layout_mode = 2
+min_value = 0.0002
+max_value = 0.02
+step = 0.0001
+value = 0.002
+
+[node name="OctavesLabel" type="Label" parent="Margin/HBox/Settings"]
+layout_mode = 2
+text = "Octaves"
+
+[node name="OctavesSpinBox" type="SpinBox" parent="Margin/HBox/Settings"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(256, 0)
+layout_mode = 2
+min_value = 1.0
+max_value = 10.0
+step = 1.0
+value = 5.0
+
+[node name="SeedLabel" type="Label" parent="Margin/HBox/Settings"]
+layout_mode = 2
+text = "Seed"
+
+[node name="SeedSpinBox" type="SpinBox" parent="Margin/HBox/Settings"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(256, 0)
+layout_mode = 2
+min_value = 0.0
+max_value = 99999.0
+step = 1.0
+value = 0.0
+
+[node name="RegionCountLabel" type="Label" parent="Margin/HBox/Settings"]
+layout_mode = 2
+text = "Regions per side"
+
+[node name="RegionCountSpinBox" type="SpinBox" parent="Margin/HBox/Settings"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(256, 0)
+layout_mode = 2
+min_value = 1.0
+max_value = 4.0
+step = 1.0
+value = 2.0
+
+[node name="RegionSizeLabel" type="Label" parent="Margin/HBox/Settings"]
+layout_mode = 2
+text = "Region Size"
+
+[node name="RegionSizeOptionButton" type="OptionButton" parent="Margin/HBox/Settings"]
+unique_name_in_owner = true
+layout_mode = 2
+selected = 2
+item_count = 6
+popup/item_0/text = "64"
+popup/item_0/id = 64
+popup/item_1/text = "128"
+popup/item_1/id = 128
+popup/item_2/text = "256"
+popup/item_2/id = 256
+popup/item_3/text = "512"
+popup/item_3/id = 512
+popup/item_4/text = "1024"
+popup/item_4/id = 1024
+popup/item_5/text = "2048"
+popup/item_5/id = 2048
+
+[node name="Preview" type="SubViewportContainer" parent="Margin/HBox"]
+custom_minimum_size = Vector2(400, 300)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+tooltip_text = "Drag to orbit, scroll to zoom"
+stretch = true
+script = ExtResource("2")
+
+[node name="SubViewport" type="SubViewport" parent="Margin/HBox/Preview"]
+own_world_3d = true
+handle_input_locally = false
+size = Vector2i(400, 300)
+render_target_update_mode = 4
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="Margin/HBox/Preview/SubViewport"]
+environment = SubResource("Environment")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="Margin/HBox/Preview/SubViewport"]
+transform = Transform3D(0.707, 0.5, -0.5, 0, 0.707, 0.707, 0.707, -0.5, 0.5, 0, 0, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Margin/HBox/Preview/SubViewport"]
+unique_name_in_owner = true
+mesh = SubResource("Mesh")
+
+[node name="CameraPivotYaw" type="Node3D" parent="Margin/HBox/Preview/SubViewport"]
+transform = Transform3D(0.707107, 0, 0.707107, 0, 1, 0, -0.707107, 0, 0.707107, 0, 0, 0)
+
+[node name="CameraPivotPitch" type="Node3D" parent="Margin/HBox/Preview/SubViewport/CameraPivotYaw"]
+transform = Transform3D(1, 0, 0, 0, 0.866025, 0.5, 0, -0.5, 0.866026, 0, 0, 0)
+
+[node name="PreviewCamera3D" type="Camera3D" parent="Margin/HBox/Preview/SubViewport/CameraPivotYaw/CameraPivotPitch"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1.2)
+near = 0.01
+current = true
