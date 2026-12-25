@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="Terrain3DClusterMesh" inherits="Resource" experimental="" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		A mesh split into small clusters at many levels of detail.
+	</brief_description>
+	<description>
+		Stores a mesh as clusters of up to 128 triangles, at many levels of detail, similar to Unreal's Nanite. Each part of the mesh can be shown at a different level without cracks between them.
+		This class builds, saves, and selects clusters. Nothing draws them yet.
+		[codeblock]
+		var clusters := Terrain3DClusterMesh.new()
+		if clusters.build(mesh) == OK:
+		    ResourceSaver.save(clusters, "res://rock_clusters.res")
+		    var ids: PackedInt32Array = clusters.select_clusters(0.01)
+		    print(clusters.get_triangle_count(ids), " triangles, with an error of up to about 1cm")
+		[/codeblock]
+		Save as a binary [code].res[/code] file, as text files are much larger.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="build">
+			<return type="int" enum="Error" />
+			<param index="0" name="mesh" type="Mesh" />
+			<description>
+				Replaces the contents with clusters made from the mesh. This is slow for large meshes, so build in the editor and save the result.
+				Surfaces that aren't made of triangles are skipped. Bones, blend shapes, and custom vertex data are not kept. Vertices closer together than 1/65535 of the size of the mesh are moved to the same place.
+			</description>
+		</method>
+		<method name="clear">
+			<return type="void" />
+			<description>
+				Removes all data.
+			</description>
+		</method>
+		<method name="get_cluster_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of clusters in all levels.
+			</description>
+		</method>
+		<method name="get_group_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of groups in all levels. The clusters in a group are simplified together, and always change level together.
+			</description>
+		</method>
+		<method name="get_level_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of levels of detail.
+			</description>
+		</method>
+		<method name="get_level_triangle_count" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="level" type="int" />
+			<description>
+				Returns the number of triangles in clusters made at this level. Level 0 is the original mesh. Parts that can't be simplified further are not in later levels, so those may not cover the whole mesh.
+			</description>
+		</method>
+		<method name="get_surface_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of surfaces, which match those in the original mesh.
+			</description>
+		</method>
+		<method name="get_triangle_count" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="cluster_ids" type="PackedInt32Array" />
+			<description>
+				Returns the number of triangles in the given clusters.
+			</description>
+		</method>
+		<method name="get_vertex_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of vertices, which are shared by all levels.
+			</description>
+		</method>
+		<method name="is_built" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns true if this contains clusters.
+			</description>
+		</method>
+		<method name="select_clusters" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="error" type="float" />
+			<description>
+				Returns the clusters that show the whole mesh with the fewest triangles, where the simplification error is no larger than [param error], in mesh units. The error is an estimate of how far the surface moves, and also includes changes to normals. Use 0 for the original triangles, or [constant @GDScript.INF] for the coarsest version.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="data" type="Dictionary" setter="set_data" getter="get_data" default="{}">
+			The saved contents. Data that is damaged, or from an incompatible version, is rejected and leaves this empty.
+		</member>
+	</members>
+</class>
