@@ -3,7 +3,7 @@
 name: 🛠️ Build All Platforms
 on: 
   push:
-    branches: [ main ]
+    branches: [ main, experimental ]
   pull_request:
     paths: [ '**' ]
   workflow_dispatch:
