@@ -327,7 +327,14 @@ void compare_heights(Terrain3D *p_terrain, const String &p_label) {
 		const Vector3 direction = (i % 8 == 0) ? Vector3(0.f, -1.f, 0.f) : Vector3(rand.randf() - .5f, -.2f - rand.randf(), rand.randf() - .5f);
 		const Vector3 expected = ref_get_intersection(ref, src_pos, direction);
 		const Vector3 got = p_terrain->get_intersection(src_pos, direction, false);
-		intersection.check(same(expected, got), src_pos, expected, got);
+		// The reference returns the first one unit step under the surface. The crossing is within that step.
+		bool found = same(expected, got) || expected.distance_to(got) < .01f;
+		if (!found && expected.is_finite() && expected != V3_MAX && got != V3_MAX) {
+			const real_t back = (expected - got).dot(direction.normalized());
+			const real_t surface = ref_get_surface_height(ref, got);
+			found = back > -.01f && back < 1.01f && std::abs(got.y - surface) < .02f;
+		}
+		intersection.check(found, src_pos, expected, got);
 	}
 
 	// Bulk reads of rects of various sizes, spanning region edges and empty space

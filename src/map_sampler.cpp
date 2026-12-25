@@ -138,6 +138,14 @@ void MapSampler::get_modified_heights(const Rect2i &p_vgrid_rect, real_t *p_heig
 	}
 }
 
+// Returns the ground level that heights are blended to beyond regions, or a very low value if they aren't
+real_t MapSampler::get_blend_level() {
+	if (!_blend_read) {
+		_read_blend();
+	}
+	return _blend ? _ground_level : -FLT_MAX;
+}
+
 real_t MapSampler::get_surface_height(const Vector3 &p_global_position) {
 	Vector3 pos = p_global_position;
 	const real_t &step = _data->_vertex_spacing;

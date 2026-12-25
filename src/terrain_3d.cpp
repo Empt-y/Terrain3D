@@ -1094,14 +1094,38 @@ Vector3 Terrain3D::get_intersection(const Vector3 &p_src_pos, const Vector3 &p_d
 		if (height > p_src_pos.y) { // False if Nan
 			return V3_MAX;
 		}
+		// Nothing can be hit above the highest point, so skip that part of the ray
+		const real_t max_height = MAX(_data->get_height_range().y, sampler.get_blend_level());
+		int start = 0;
+		if (p_src_pos.y > max_height) {
+			if (direction.y >= 0.f) {
+				return V3_MAX;
+			}
+			start = int(MIN((p_src_pos.y - max_height) / -direction.y, 1e6f));
+		}
 		// Raymarch down the ray in small increments until we find the terrain height
-		Vector3 point = p_src_pos;
-		for (int i = 0; i < 4000; i++) {
+		bool was_above = false;
+		for (int i = start; i < start + 4000; i++) {
+			const Vector3 point = p_src_pos + direction * real_t(i);
+			if (direction.y >= 0.f && point.y > max_height) {
+				return V3_MAX;
+			}
 			height = sampler.get_surface_height(point);
 			if (point.y - height <= 0.f) { // Nan comparison is false, which continues loop
-				return point;
+				if (!was_above) {
+					return point; // Entered a region or left a hole below ground. There's no crossing to find
+				}
+				// Bisect the last step to find where it crosses the surface
+				real_t above = real_t(i - 1);
+				real_t below = real_t(i);
+				for (int j = 0; j < 12; j++) {
+					const real_t middle = (above + below) * .5f;
+					const Vector3 sample = p_src_pos + direction * middle;
+					(sample.y - sampler.get_surface_height(sample) > 0.f ? above : below) = middle;
+				}
+				return p_src_pos + direction * below;
 			}
-			point += direction;
+			was_above = std::isfinite(height);
 		}
 		return V3_MAX;
 

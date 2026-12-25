@@ -777,6 +777,9 @@ void Terrain3DData::set_pixel(const MapType p_map_type, const Vector3 &p_global_
 	Image *map = region->get_map_ptr(p_map_type);
 	if (map) {
 		map->set_pixelv(vgrid_to_pixelv(vgrid), p_pixel);
+		if (p_map_type == TYPE_HEIGHT) {
+			update_master_height(p_pixel.r);
+		}
 		region->set_modified(true);
 	}
 }
