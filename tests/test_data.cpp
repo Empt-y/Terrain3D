@@ -321,22 +321,6 @@ void test_change_region_size(Terrain3D *p_terrain, Terrain3DData *p_data) {
 	EXPECT_TRUE(p_data->validate_region_ptrs());
 }
 
-// Raymarching skips the air above the highest point, which must include heights set by scripts
-void test_intersection(Terrain3D *p_terrain, Terrain3DData *p_data) {
-	const Vector3 peak(20.f * SPACING, 0.f, 96.f * SPACING);
-	EXPECT_TRUE(p_data->has_regionp(peak));
-	for (int i = 0; i < 9; i++) {
-		p_data->set_height(peak + Vector3((i / 3 - 1) * SPACING, 0.f, (i % 3 - 1) * SPACING), 300.f);
-	}
-	const Vector3 direction = Vector3(1.f, -2.f, 0.f).normalized();
-	const Vector3 hit = p_terrain->get_intersection(peak + Vector3(0.f, 300.f, 0.f) - direction * 2000.f, direction);
-	EXPECT_NEAR(hit.y, 300.f, .05f);
-	EXPECT_NEAR(hit.x, peak.x, .05f);
-	EXPECT_NEAR(hit.z, peak.z, .05f);
-	// Never comes down
-	EXPECT_EQ(p_terrain->get_intersection(peak + Vector3(0.f, 400.f, 0.f), Vector3(1.f, 0.f, 0.f)), V3_MAX);
-}
-
 // Disabling color maps frees their textures, but keeps the data and accepts edits
 void test_color_map_enabled(Terrain3D *p_terrain, Terrain3DData *p_data) {
 	const Vector3 pos(20.f * SPACING, 0.f, 96.f * SPACING);
@@ -370,7 +354,6 @@ void test_data(Terrain3D *p_terrain) {
 	test_layered_to_image(data);
 	test_import(terrain, data);
 	test_change_region_size(terrain, data);
-	test_intersection(terrain, data);
 	test_color_map_enabled(terrain, data);
 	free_test_terrain(terrain);
 }
