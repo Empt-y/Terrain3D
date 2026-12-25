@@ -23,6 +23,7 @@ const TestSuite SUITES[] = {
 	{ "editor", test_editor },
 	{ "origin", test_origin },
 	{ "navigation", test_navigation },
+	{ "instance_collision", test_instance_collision },
 };
 
 } // namespace

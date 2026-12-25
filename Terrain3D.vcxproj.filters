@@ -90,6 +90,9 @@
     <ClInclude Include="tests\tests.h">
       <Filter>5. Tests</Filter>
     </ClInclude>
+    <ClInclude Include="src\terrain_3d_instance_collision.h">
+      <Filter>6. Headers</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\terrain_3d_mesher.cpp">
@@ -166,6 +169,9 @@
     </ClCompile>
     <ClCompile Include="tests\tests.cpp">
       <Filter>5. Tests</Filter>
+    </ClCompile>
+    <ClCompile Include="src\terrain_3d_instance_collision.cpp">
+      <Filter>7. C++</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>

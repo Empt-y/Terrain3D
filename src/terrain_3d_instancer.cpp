@@ -54,6 +54,7 @@ void Terrain3DInstancer::_process_updates() {
 		_queued_updates.clear();
 		_queued_full_updates.clear();
 		_terrain->get_assets()->load_pending_meshes();
+		_terrain->set_instance_collision_dirty(true);
 		return;
 	}
 
@@ -107,6 +108,7 @@ void Terrain3DInstancer::_process_updates() {
 	_queued_updates.clear();
 	_queued_full_updates.clear();
 	_terrain->get_assets()->load_pending_meshes();
+	_terrain->set_instance_collision_dirty(true);
 }
 
 // If p_modified_only, cells not marked modified that already have their MMIs are skipped
@@ -119,6 +121,7 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 		LOG(ERROR, "p_mesh_id is out of bounds");
 		return;
 	}
+
 	Vector2i region_loc = p_region->get_location();
 	Dictionary mesh_inst_dict = p_region->get_instances();
 

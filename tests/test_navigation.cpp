@@ -16,6 +16,8 @@ int parse_vertex_count(Terrain3D *p_terrain, const AABB &p_bounds) {
 	Ref<NavigationMesh> nav_mesh;
 	nav_mesh.instantiate();
 	nav_mesh->set_filter_baking_aabb(p_bounds);
+	// Excludes MeshInstance3Ds, as Godot would add the mouse picking quad inside Terrain3D
+	nav_mesh->set_parsed_geometry_type(NavigationMesh::PARSED_GEOMETRY_STATIC_COLLIDERS);
 	Ref<NavigationMeshSourceGeometryData3D> geometry;
 	geometry.instantiate();
 	NavigationServer3D::get_singleton()->parse_source_geometry_data(nav_mesh, geometry, p_terrain);
@@ -37,8 +39,11 @@ void test_navigation(Terrain3D *p_terrain) {
 
 	terrain->set_navigation_bake_mode(Terrain3D::NAVIGATION_PAINTED);
 	EXPECT_EQ(parse_vertex_count(terrain, bounds), 0);
-	terrain->get_data()->set_control_navigation(Vector3(8.f, 0.f, 8.f), true);
+	for (int i = 0; i < 9; i++) {
+		terrain->get_data()->set_control_navigation(Vector3(8.f + i / 3, 0.f, 8.f + i % 3), true);
+	}
 	const int painted = parse_vertex_count(terrain, bounds);
+	EXPECT_TRUE(painted > 0 && painted < full);
 	EXPECT_EQ(painted, int(terrain->generate_nav_mesh_source_geometry(bounds, true).size()));
 
 	terrain->set_navigation_bake_mode(Terrain3D::NAVIGATION_NONE);

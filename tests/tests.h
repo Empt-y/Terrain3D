@@ -120,5 +120,6 @@ void test_properties(Terrain3D *p_terrain);
 void test_editor(Terrain3D *p_terrain);
 void test_origin(Terrain3D *p_terrain);
 void test_navigation(Terrain3D *p_terrain);
+void test_instance_collision(Terrain3D *p_terrain);
 
 #endif // TERRAIN3D_TESTS_H
