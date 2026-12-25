@@ -87,6 +87,8 @@ runs:
         cp -v "${{ github.workspace }}/README.md" \
               "${{ github.workspace }}/LICENSE.txt" \
               "${{ github.workspace }}/project/addons/terrain_3d/"
+        cp -v "${{ github.workspace }}/src/thirdparty/meshoptimizer/LICENSE.md" \
+              "${{ github.workspace }}/project/addons/terrain_3d/LICENSE_meshoptimizer.md"
 
     - name: Upload Package
       uses: actions/upload-artifact@v7
