@@ -64,10 +64,10 @@ Ref<PackedScene> make_scene(const std::vector<Ref<Mesh>> &p_meshes, const Ref<Ma
 	return scene;
 }
 
-Ref<Terrain3DMeshAsset> make_asset(const String &p_name, const int p_lods = 1, const Ref<Material> &p_material = make_material()) {
+Ref<Terrain3DMeshAsset> make_asset(const String &p_name, const int p_lods = 1, const Ref<Material> &p_material = make_material(), const int p_segments = 48) {
 	std::vector<Ref<Mesh>> meshes;
 	for (int i = 0; i < p_lods; i++) {
-		meshes.push_back(make_mesh(48 >> i));
+		meshes.push_back(make_mesh(p_segments >> i));
 	}
 	Ref<Terrain3DMeshAsset> asset;
 	asset.instantiate();
@@ -259,15 +259,20 @@ struct TestScene {
 void test_property() {
 	Ref<Terrain3DMeshAsset> asset = make_asset("Property", 2);
 	EXPECT_FALSE(asset->get_use_clusters());
+	EXPECT_EQ(asset->get_cluster_error(), 2.f);
 	asset->set_use_clusters(true);
+	asset->set_cluster_error(3.5f);
 	const String path = "user://terrain3d_test_cluster_asset.tres";
 	EXPECT_EQ(int(ResourceSaver::get_singleton()->save(asset, path)), int(OK));
 	const Ref<Terrain3DMeshAsset> loaded = ResourceLoader::get_singleton()->load(path, "", ResourceLoader::CACHE_MODE_IGNORE);
-	EXPECT_TRUE(loaded.is_valid() && loaded->get_use_clusters());
+	EXPECT_TRUE(loaded.is_valid() && loaded->get_use_clusters() && loaded->get_cluster_error() == 3.5f);
+	asset->set_cluster_error(-1.f);
+	EXPECT_TRUE(asset->get_cluster_error() > 0.f);
 	EXPECT_FALSE(FileAccess::get_file_as_string(path).contains("Terrain3DClusterMesh"));
 	DirAccess::remove_absolute(path);
 	asset->clear();
 	EXPECT_FALSE(asset->get_use_clusters());
+	EXPECT_EQ(asset->get_cluster_error(), 2.f);
 }
 
 Ref<Terrain3DClusterMesh> wait_for_mesh(const Ref<Terrain3DMeshAsset> &p_asset) {
@@ -690,6 +695,100 @@ void test_settings(Terrain3D *p_terrain) {
 	EXPECT_EQ(instancer->get_cluster_status(1), String("Texture cards don't need clusters"));
 }
 
+// The allowed error of the mesh asset, and of shadows, which depends on the lights
+void test_error(Terrain3D *p_terrain) {
+	TestScene scene(p_terrain, Vector3(0.f, 10.f, 30.f));
+	Terrain3D *terrain = scene.terrain;
+	scene.add_regions();
+	terrain->get_assets()->set_mesh_asset(0, make_asset("A", 1, make_material(), 128));
+	add_instances(terrain, 0, 50, 20.f);
+	const Ref<Terrain3DMeshAsset> ma = terrain->get_assets()->get_mesh_asset(0);
+	ma->set_use_clusters(true);
+	EXPECT_TRUE(wait_for_clusters(terrain, 0));
+	const Ref<Terrain3DClusterRenderer> renderer = terrain->get_instancer()->get_cluster_renderer(0);
+	int last = 1 << 30;
+	for (const real_t error : { .25f, 1.f, 4.f, 16.f }) {
+		ma->set_cluster_error(error);
+		CHECK_DRAWN(0);
+		const int count = renderer->read_draws(false).size() / Terrain3DClusterRenderer::DRAW_SIZE;
+		UtilityFunctions::print("Error of ", error, " px: ", count, " clusters");
+		EXPECT_TRUE(count < last || count == 50); // One for each instance is the lowest detail
+		last = count;
+	}
+
+	// The light with the smallest pixels in its shadow map counts
+	const auto get_error = [&]() {
+		draw_frame();
+		return renderer->get_shadow_error();
+	};
+	const real_t before = get_error();
+	DirectionalLight3D *sun = memnew(DirectionalLight3D);
+	sun->set_shadow_mode(DirectionalLight3D::SHADOW_ORTHOGONAL);
+	sun->set_param(Light3D::PARAM_SHADOW_MAX_DISTANCE, 20.f);
+	terrain->get_parent()->add_child(sun);
+	EXPECT_EQ(get_error(), before);
+	sun->set_shadow(true);
+	PackedVector3Array corners;
+	const Size2 size = scene.camera->get_viewport()->get_visible_rect().size;
+	for (const real_t depth : { real_t(scene.camera->get_near()), real_t(20.f) }) {
+		for (const Vector2 &corner : { Vector2(), Vector2(size.x, 0.f), Vector2(0.f, size.y), Vector2(size) }) {
+			corners.push_back(scene.camera->project_position(corner, depth));
+		}
+	}
+	Vector3 center;
+	for (const Vector3 &corner : corners) {
+		center += corner / 8.f;
+	}
+	const int atlas_size = ProjectSettings::get_singleton()->get_setting_with_override("rendering/lights_and_shadows/directional_shadow/size");
+	const real_t expected = corners[7].distance_to(center) / atlas_size; // Half a pixel
+	EXPECT_TRUE(Math::abs(get_error() - expected) < expected * 0.01f);
+	EXPECT_TRUE(before <= 0.f || expected < before);
+	sun->set_visible(false);
+	EXPECT_EQ(get_error(), before);
+	sun->set_visible(true);
+
+	// Lamps need full detail around them
+	const size_t lamps = renderer->get_shadow_error_exceptions().size();
+	OmniLight3D *lamp = memnew(OmniLight3D);
+	lamp->set_param(Light3D::PARAM_RANGE, 7.f);
+	terrain->get_parent()->add_child(lamp);
+	draw_frame();
+	EXPECT_EQ(renderer->get_shadow_error_exceptions().size(), lamps);
+	lamp->set_shadow(true);
+	draw_frame();
+	EXPECT_EQ(renderer->get_shadow_error_exceptions().size(), lamps + 1);
+	bool found = false;
+	for (const AABB &box : renderer->get_shadow_error_exceptions()) {
+		found = found || box.is_equal_approx(AABB(V3(-7.f), V3(14.f)));
+	}
+	EXPECT_TRUE(found);
+	EXPECT_TRUE(get_error() > 0.f);
+	CHECK_DRAWN(0);
+	// A small lamp next to any instance gives its shadow more detail, wherever its cell is
+	ma->set_cluster_error(.25f);
+	lamp->set_param(Light3D::PARAM_RANGE, .5f);
+	sun->set_param(Light3D::PARAM_SHADOW_MAX_DISTANCE, 4000.f); // Large pixels
+	const auto count_shadows = [&]() {
+		draw_frame();
+		return int(renderer->read_draws(true).size() / Terrain3DClusterRenderer::DRAW_SIZE);
+	};
+	lamp->set_position(Vector3(0.f, 900.f, 0.f));
+	const int coarse = count_shadows();
+	int missed = 0;
+	for (const DrawnInstance &instance : get_region_instances(terrain, 0)) {
+		lamp->set_position(instance.transform.origin);
+		missed += count_shadows() <= coarse;
+	}
+	UtilityFunctions::print("Shadows without lamps: ", coarse, " clusters. Lamps that changed nothing: ", missed);
+	EXPECT_EQ(missed, 0);
+	for (Node *node : { static_cast<Node *>(sun), static_cast<Node *>(lamp) }) {
+		remove_from_tree(node);
+		memdelete(node);
+	}
+	EXPECT_EQ(get_error(), before);
+	EXPECT_EQ(renderer->get_shadow_error_exceptions().size(), lamps);
+}
+
 void test_viewers(Terrain3D *p_terrain) {
 	TestScene scene(p_terrain);
 	Terrain3D *terrain = scene.terrain;
@@ -725,6 +824,7 @@ void test_viewers(Terrain3D *p_terrain) {
 	// Makes more space when there isn't enough. Until then all instances are still drawn
 	const Ref<Terrain3DClusterRenderer> renderer = instancer->get_cluster_renderer(0);
 	scene.camera->set_position(Vector3(0.f, 15.f, 0.f));
+	terrain->get_assets()->get_mesh_asset(0)->set_cluster_error(1.f);
 	draw_frame();
 	const PackedByteArray draws = renderer->read_draws(false);
 	renderer->set_max_clusters(150);
@@ -972,6 +1072,7 @@ void test_cluster_instancer(Terrain3D *p_terrain) {
 	}
 	test_editing(p_terrain);
 	test_settings(p_terrain);
+	test_error(p_terrain);
 	test_viewers(p_terrain);
 	test_streamed(p_terrain);
 	test_culling(p_terrain);

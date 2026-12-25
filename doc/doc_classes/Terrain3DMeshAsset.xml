@@ -77,6 +77,10 @@
 		<member name="cast_shadows" type="int" setter="set_cast_shadows" getter="get_cast_shadows" enum="RenderingServer.ShadowCastingSetting" default="1">
 			Tells the renderer how to cast shadows from this mesh asset onto the terrain and other objects. This sets [code skip-lint]GeometryInstance3D.cast_shadow[/code] on all MultiMeshInstances used by this mesh.
 		</member>
+		<member name="cluster_error" type="float" setter="set_cluster_error" getter="get_cluster_error" default="2.0" experimental="">
+			How far the surface may be off on screen, in pixels, when [member use_clusters] is enabled. Higher values are faster, and lower values keep more small details.
+			Shadows of directional lights that are too fine for the shadow map are also simplified. To make them sharper, reduce [member DirectionalLight3D.directional_shadow_max_distance], or increase [member ProjectSettings.rendering/lights_and_shadows/directional_shadow/size]. Changing the size with [method RenderingServer.directional_shadow_atlas_set_size] isn't noticed.
+		</member>
 		<member name="density" type="float" setter="set_density" getter="get_density" default="0.0">
 			Density is used to set the approximate default spacing between instances based on the size of the mesh. When painting meshes on the terrain, mesh density is multiplied by brush strength.
 			This value is not tied to any real world unit. It is calculated as [code skip-lint]10.f / mesh-&gt;get_aabb().get_volume()[/code], then clamped to a sane range. If the calculated amount is inappropriate, increase or decrease it here.
@@ -163,7 +167,7 @@
 			Shadow impostors are disabled if this is set to 0 or if [member cast_shadows] is set to shadows only.
 		</member>
 		<member name="use_clusters" type="bool" setter="set_use_clusters" getter="get_use_clusters" default="false" experimental="">
-			If true, LOD0 is split into small clusters of triangles, and the GPU picks the level of detail of each one, so that the error stays below about one pixel. Use this for solid, detailed meshes such as rocks. Other LODs aren't drawn, except by [member shadow_impostor]. Instances are still hidden beyond the range of [member last_lod], and their shadows beyond [member last_shadow_lod].
+			If true, LOD0 is split into small clusters of triangles, and the GPU picks the level of detail of each one, so that the error on screen stays below about [member cluster_error]. Use this for solid, detailed meshes such as rocks. Other LODs aren't drawn, except by [member shadow_impostor]. Instances are still hidden beyond the range of [member last_lod], and their shadows beyond [member last_shadow_lod].
 			The clusters aren't saved. They are built in the background after loading, or after changing the mesh. Until then the normal LODs are drawn.
 			The normal LODs are also drawn whenever clusters can't be used. [method Terrain3DInstancer.get_cluster_status] says why. This is the case when:
 			- Not using the Forward+ renderer.

@@ -74,6 +74,9 @@ struct SelectParams {
 	float shadow_range_begin;
 	float shadow_range_end;
 	uint32_t mode;
+	float shadow_error;
+	float mesh_radius;
+	float pad[2];
 };
 
 enum SelectMode {
@@ -169,6 +172,28 @@ float pack_normal(const Vector3 &p_normal) {
 	return pack(octahedron.x * 0.5f + 0.5f, octahedron.y * 0.5f + 0.5f, 4096.f);
 }
 
+// Before 4.8, Godot loses the indirect command buffer of a MultiMesh when it is resized or freed
+bool loses_command_buffers() {
+	static const bool result = int(Engine::get_singleton()->get_version_info()["hex"]) < 0x040800;
+	return result;
+}
+
+void gpu_free_multimesh(const RID &p_multimesh) {
+	const RID command = RS->multimesh_get_command_buffer_rd_rid(p_multimesh);
+	RS->free_rid(p_multimesh);
+	if (command.is_valid()) {
+		RS->get_rendering_device()->free_rid(command);
+	}
+}
+
+void free_multimesh(const RID &p_multimesh) {
+	if (loses_command_buffers()) {
+		RS->call_on_render_thread(callable_mp_static(&gpu_free_multimesh).bind(p_multimesh));
+	} else {
+		RS->free_rid(p_multimesh);
+	}
+}
+
 // Makes a shader draw in the transparent pass, but look the same
 String to_late_code(const String &p_code) {
 	const int end = int(p_code.rfind("}"));
@@ -210,7 +235,7 @@ void Terrain3DClusterRenderer::_create_list(DrawList &r_list, const ListType p_t
 void Terrain3DClusterRenderer::_free_list(DrawList &r_list) {
 	if (r_list.multimesh.is_valid()) {
 		RS->free_rid(r_list.instance);
-		RS->free_rid(r_list.multimesh);
+		free_multimesh(r_list.multimesh);
 	}
 	r_list = DrawList();
 }
@@ -248,9 +273,17 @@ void Terrain3DClusterRenderer::_create_surfaces() {
 }
 
 void Terrain3DClusterRenderer::_allocate_list(DrawList &r_list, const int p_max_draws) {
+	const RID old = r_list.max_draws > 0 && loses_command_buffers() ? r_list.multimesh : RID();
+	if (old.is_valid()) {
+		r_list.multimesh = RS->multimesh_create();
+	}
 	r_list.max_draws = p_max_draws;
 	RS->multimesh_allocate_data(r_list.multimesh, p_max_draws, RenderingServer::MULTIMESH_TRANSFORM_3D, true, true, true);
 	RS->multimesh_set_mesh(r_list.multimesh, _empty_mesh->get_rid());
+	if (old.is_valid()) {
+		RS->instance_set_base(r_list.instance, r_list.multimesh);
+		free_multimesh(old);
+	}
 }
 
 // Creates or frees lists, and makes sure they have space
@@ -623,6 +656,15 @@ void Terrain3DClusterRenderer::_gpu_update(const TypedArray<RID> &p_multimeshes,
 		culler->gpu_add_renderer(p_self);
 		is_rendered_later = culler->is_running();
 	}
+	const TypedArray<AABB> lights = p_view[7];
+	culling.light_count = uint32_t(lights.size());
+	for (int i = 0; i < lights.size(); i++) {
+		const AABB box = lights[i];
+		for (int axis = 0; axis < 3; axis++) {
+			culling.lights[i][0][axis] = float(box.position[axis]);
+			culling.lights[i][1][axis] = float(box.position[axis] + box.size[axis]);
+		}
+	}
 	add_timestamp(rd, "Terrain3D Select Begin");
 	_gpu_select(culling, culler.is_valid() ? culler->gpu_get_pyramid() : RID(), false);
 	add_timestamp(rd, "Terrain3D Select End");
@@ -982,6 +1024,18 @@ void Terrain3DClusterRenderer::set_visibility_range(const real_t p_end, const re
 	_shadow_range_end = p_shadow_end;
 }
 
+void Terrain3DClusterRenderer::set_shadow_error(const real_t p_error, const std::vector<AABB> &p_exceptions) {
+	_shadow_error = p_error;
+	_shadow_error_exceptions.clear();
+	for (const AABB &box : p_exceptions) {
+		if (_shadow_error_exceptions.size() < size_t(Terrain3DClusterCuller::MAX_LIGHTS)) {
+			_shadow_error_exceptions.push_back(box);
+		} else {
+			_shadow_error_exceptions.back().merge_with(box);
+		}
+	}
+}
+
 void Terrain3DClusterRenderer::teleport() {
 	for (const Surface &surface : _surfaces) {
 		for (const DrawList &list : surface.lists) {
@@ -1047,6 +1101,8 @@ void Terrain3DClusterRenderer::update(const Vector3 &p_camera_position, const re
 	};
 	params.error_per_distance = to_limit(p_error_per_distance);
 	params.error = to_limit(p_error);
+	params.shadow_error = to_limit(p_error + _shadow_error);
+	params.mesh_radius = float(_mesh_aabb.position.abs().max(_mesh_aabb.get_end().abs()).length()) * 1.0001f;
 	params.debug_colors = _debug_colors;
 	params.range_end = float(_range_end);
 	params.shadow_range_begin = float(_shadow_range_begin);
@@ -1072,6 +1128,12 @@ void Terrain3DClusterRenderer::update(const Vector3 &p_camera_position, const re
 	view.push_back(_view.projection);
 	view.push_back(_view.far);
 	view.push_back(_view.border);
+	TypedArray<AABB> lights;
+	const Transform3D inverse = _transform.affine_inverse();
+	for (const AABB &box : _shadow_error_exceptions) {
+		lights.push_back(inverse.xform(box));
+	}
+	view.push_back(lights);
 	RS->call_on_render_thread(callable_mp(this, &Terrain3DClusterRenderer::_gpu_update).bind(multimeshes, ranges, to_bytes(&params, 1), view, Ref<RefCounted>(this)));
 }
 

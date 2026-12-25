@@ -231,6 +231,7 @@ void Terrain3DMeshAsset::clear() {
 	_clear_lod_ranges();
 	_fade_margin = 0.f;
 	_use_clusters = false;
+	_cluster_error = 2.f;
 	_clear_clusters();
 	_thumbnail.unref();
 	// instance collision defaults
@@ -664,6 +665,13 @@ void Terrain3DMeshAsset::set_use_clusters(const bool p_enabled) {
 	emit_signal("instancer_setting_changed", _id);
 }
 
+void Terrain3DMeshAsset::set_cluster_error(const real_t p_pixels) {
+	SET_IF_DIFF(_cluster_error, CLAMP(p_pixels, 0.1f, 100.f));
+	LOG(INFO, "ID ", _id, ", ", _name, ": Setting cluster error: ", _cluster_error);
+	LOG(DEBUG, "Emitting instancer_setting_changed, ID: ", _id);
+	emit_signal("instancer_setting_changed", _id);
+}
+
 Ref<Terrain3DClusterMesh> Terrain3DMeshAsset::request_cluster_mesh() {
 	_finish_old_cluster_tasks(false);
 	if (_cluster_source_changed || _cluster_source != get_mesh(0)) {
@@ -862,6 +870,8 @@ void Terrain3DMeshAsset::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_fade_margin"), &Terrain3DMeshAsset::get_fade_margin);
 	ClassDB::bind_method(D_METHOD("set_use_clusters", "enabled"), &Terrain3DMeshAsset::set_use_clusters);
 	ClassDB::bind_method(D_METHOD("get_use_clusters"), &Terrain3DMeshAsset::get_use_clusters);
+	ClassDB::bind_method(D_METHOD("set_cluster_error", "pixels"), &Terrain3DMeshAsset::set_cluster_error);
+	ClassDB::bind_method(D_METHOD("get_cluster_error"), &Terrain3DMeshAsset::get_cluster_error);
 
 	ClassDB::bind_method(D_METHOD("get_instance_count"), &Terrain3DMeshAsset::get_instance_count);
 
@@ -907,6 +917,7 @@ void Terrain3DMeshAsset::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod9_range", PROPERTY_HINT_RANGE, "0.,4096.0,.05,or_greater"), "set_lod9_range", "get_lod9_range");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fade_margin", PROPERTY_HINT_RANGE, "0.,64.0,.05,or_greater"), "set_fade_margin", "get_fade_margin");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_clusters"), "set_use_clusters", "get_use_clusters");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cluster_error", PROPERTY_HINT_RANGE, "0.25,16.0,.05,or_greater,suffix:px"), "set_cluster_error", "get_cluster_error");
 
 	ADD_GROUP("Instance Collision", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "collision_enabled", PROPERTY_HINT_NONE), "set_instance_collision_enabled", "is_instance_collision_enabled");

@@ -30,6 +30,7 @@ class Terrain3DClusterCuller : public RefCounted {
 
 public:
 	static constexpr int MAX_DEPTH_LEVELS = 16; // Matches cluster_common.glsl
+	static constexpr int MAX_LIGHTS = 16; // Also
 
 	// Matches cluster_common.glsl, where it is explained
 	struct GpuCulling {
@@ -42,8 +43,10 @@ public:
 		float margin;
 		uint32_t flags;
 		uint32_t depth_levels;
-		uint32_t pad[2];
+		uint32_t light_count;
+		uint32_t pad;
 		uint32_t depth_offsets[MAX_DEPTH_LEVELS];
+		float lights[MAX_LIGHTS][2][4];
 	};
 	enum CullingFlags {
 		CULL_FLAG_FRUSTUM = 1,

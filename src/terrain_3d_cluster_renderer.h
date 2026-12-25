@@ -93,6 +93,8 @@ private:
 	real_t _range_end = 0.f;
 	real_t _shadow_range_begin = 0.f;
 	real_t _shadow_range_end = 0.f;
+	real_t _shadow_error = 0.f;
+	std::vector<AABB> _shadow_error_exceptions;
 	Transform3D _transform;
 	RID _scenario;
 	bool _visible = true;
@@ -208,6 +210,11 @@ public:
 	uint32_t get_layers() const { return _layers; }
 	// Distances from the camera at which instances are drawn and cast shadows. 0 is no limit
 	void set_visibility_range(const real_t p_end, const real_t p_shadow_begin, const real_t p_shadow_end);
+	// Allowed at any distance in shadows, on top of the error given to update(). Not for instances that touch one of the
+	// boxes, which are in global space
+	void set_shadow_error(const real_t p_error, const std::vector<AABB> &p_exceptions = std::vector<AABB>());
+	real_t get_shadow_error() const { return _shadow_error; }
+	const std::vector<AABB> &get_shadow_error_exceptions() const { return _shadow_error_exceptions; }
 	void teleport(); // Call after instances have jumped, so they don't get motion blur
 	void set_transform(const Transform3D &p_transform);
 	Transform3D get_transform() const { return _transform; }

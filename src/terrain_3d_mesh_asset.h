@@ -63,6 +63,7 @@ private:
 	PackedFloat32Array _lod_ranges;
 	real_t _fade_margin = 0.f;
 	bool _use_clusters = false;
+	real_t _cluster_error = 2.f;
 
 	// Instance collision settings
 	bool _instance_collision_enabled = true;
@@ -199,6 +200,8 @@ public:
 
 	void set_use_clusters(const bool p_enabled);
 	bool get_use_clusters() const { return _use_clusters; }
+	void set_cluster_error(const real_t p_pixels);
+	real_t get_cluster_error() const { return _cluster_error; }
 	// Starts building the clusters of LOD0 if needed. Returns nothing until they are finished, and match the mesh
 	Ref<Terrain3DClusterMesh> request_cluster_mesh();
 	bool is_building_clusters() const { return _cluster_task >= 0; }

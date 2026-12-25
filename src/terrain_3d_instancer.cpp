@@ -615,13 +615,14 @@ void Terrain3DInstancer::_set_tracking_probes(const bool p_enabled) {
 	const Callable removed = callable_mp(this, &Terrain3DInstancer::_on_node_removed);
 	_probes.clear();
 	_height_fields.clear();
+	_lights.clear();
 	_probe_tree_id = 0;
 	if (p_enabled) {
 		tree = _terrain->get_tree();
 		_probe_tree_id = tree->get_instance_id();
 		tree->connect("node_added", added);
 		tree->connect("node_removed", removed);
-		for (const char *type : { "ReflectionProbe", "GPUParticlesCollisionHeightField3D" }) {
+		for (const char *type : { "ReflectionProbe", "GPUParticlesCollisionHeightField3D", "Light3D" }) {
 			const TypedArray<Node> nodes = tree->get_root()->find_children("*", type, true, false);
 			for (int i = 0; i < nodes.size(); i++) {
 				_on_node_added(cast_to<Node>(nodes[i]));
@@ -638,6 +639,8 @@ void Terrain3DInstancer::_on_node_added(Node *p_node) {
 		_probes.insert(p_node->get_instance_id());
 	} else if (cast_to<GPUParticlesCollisionHeightField3D>(p_node)) {
 		_height_fields.insert(p_node->get_instance_id());
+	} else if (cast_to<Light3D>(p_node)) {
+		_lights.insert(p_node->get_instance_id());
 	}
 }
 
@@ -646,6 +649,8 @@ void Terrain3DInstancer::_on_node_removed(Node *p_node) {
 		_probes.erase(p_node->get_instance_id());
 	} else if (cast_to<GPUParticlesCollisionHeightField3D>(p_node)) {
 		_height_fields.erase(p_node->get_instance_id());
+	} else if (cast_to<Light3D>(p_node)) {
+		_lights.erase(p_node->get_instance_id());
 	}
 }
 
@@ -885,6 +890,50 @@ Terrain3DInstancer::ClusterCulling Terrain3DInstancer::_get_culling(const Cluste
 	return _cluster_culling;
 }
 
+// Returns the area that each lamp with shadows reaches. It can be very close, so its shadows need all detail
+std::vector<AABB> Terrain3DInstancer::_get_near_lights() const {
+	const Ref<World3D> world = _terrain->get_world_3d();
+	std::vector<AABB> boxes;
+	for (const uint64_t &id : _lights) {
+		const Light3D *light = cast_to<Light3D>(ObjectDB::get_instance(id));
+		if (light && !cast_to<DirectionalLight3D>(light) && light->has_shadow() && light->is_visible_in_tree() && light->get_world_3d() == world) {
+			boxes.push_back(light->get_global_transform().xform(light->get_aabb()));
+		}
+	}
+	return boxes;
+}
+
+// Returns the size of the smallest pixel in the shadow maps of directional lights, or 0 if there are none. Shadows can't
+// show smaller details, which the near clusters otherwise have many of
+real_t Terrain3DInstancer::_get_shadow_texel(const ClusterViewer &p_viewer) const {
+	const Ref<World3D> world = _terrain->get_world_3d();
+	const Projection projection = p_viewer.camera->get_camera_projection();
+	const bool is_orthogonal = p_viewer.camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL;
+	const real_t near = p_viewer.camera->get_near();
+	const real_t far = p_viewer.camera->get_far();
+	const int atlas_size = ProjectSettings::get_singleton()->get_setting_with_override("rendering/lights_and_shadows/directional_shadow/size");
+	real_t texel = 0.f;
+	for (const uint64_t &id : _lights) {
+		const DirectionalLight3D *light = cast_to<DirectionalLight3D>(ObjectDB::get_instance(id));
+		if (!light || !light->has_shadow() || !light->is_visible_in_tree() || light->get_world_3d() != world || light->get_sky_mode() == DirectionalLight3D::SKY_MODE_SKY_ONLY) {
+			continue;
+		}
+		// The same as Godot does. A split of the shadow map covers a sphere around the part of the view it is for
+		const DirectionalLight3D::ShadowMode mode = light->get_shadow_mode();
+		const real_t shadow_max = light->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE);
+		real_t end = shadow_max > 0.f && !is_orthogonal ? CLAMP(shadow_max, near, far) : far;
+		if (mode != DirectionalLight3D::SHADOW_ORTHOGONAL) {
+			end = near + (end - near) * light->get_param(Light3D::PARAM_SHADOW_SPLIT_1_OFFSET);
+		}
+		const Vector2 slope(1.f / projection.columns[0][0], 1.f / projection.columns[1][1]);
+		const real_t side = slope.length() * (is_orthogonal ? 1.f : end);
+		const real_t radius = Vector2(side, (end - near) * 0.5f).length();
+		const real_t size = 2.f * radius / real_t(MAX(mode == DirectionalLight3D::SHADOW_PARALLEL_4_SPLITS ? atlas_size / 2 : atlas_size, 1));
+		texel = texel > 0.f ? MIN(texel, size) : size;
+	}
+	return texel;
+}
+
 void Terrain3DInstancer::_release_culler() {
 	if (_culler.is_valid()) {
 		Terrain3DClusterCuller::release(_culler);
@@ -924,6 +973,7 @@ void Terrain3DInstancer::_update_culler(const std::vector<ClusterViewer> &p_view
 void Terrain3DInstancer::_draw_clusters(const std::vector<ClusterViewer> &p_viewers) {
 	_update_culler(p_viewers);
 	const Terrain3DData *data = _terrain->get_data();
+	const std::vector<AABB> near_lights = _get_near_lights();
 	for (KeyValue<int, ClusterState> &clusters : _clusters) {
 		ClusterState &state = clusters.value;
 		if (state.renderer.is_null()) {
@@ -964,8 +1014,9 @@ void Terrain3DInstancer::_draw_clusters(const std::vector<ClusterViewer> &p_view
 			state.renderer->set_view(_culler, _get_culling(*viewer), viewer->camera->get_camera_transform(),
 					viewer->camera->get_camera_projection(), viewer->camera->get_far() * 1.01f, border);
 			// The size of a pixel at a distance of 1, or at any distance if orthographic
-			const real_t error = CLUSTER_PIXEL_ERROR * 2.f / (viewer->camera->get_camera_projection().columns[1][1] * viewer->height);
+			const real_t error = ma->get_cluster_error() * 2.f / (viewer->camera->get_camera_projection().columns[1][1] * viewer->height);
 			const bool is_orthogonal = viewer->camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL;
+			state.renderer->set_shadow_error(CLUSTER_SHADOW_TEXELS * _get_shadow_texel(*viewer), near_lights);
 			state.renderer->update(camera_pos, is_orthogonal ? 0.f : error, is_orthogonal ? error : 0.f);
 		}
 	}

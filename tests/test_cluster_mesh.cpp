@@ -735,6 +735,59 @@ void test_gpu_selection() {
 	}
 }
 
+// Shadows can have less detail, except for instances that touch one of the boxes
+void test_gpu_shadow_error() {
+	Ref<ClusterMesh> mesh;
+	mesh.instantiate();
+	mesh->build(make_sphere(100, 200));
+	const CrackChecker checker(mesh);
+	Ref<Renderer> renderer;
+	renderer.instantiate();
+	renderer->set_cluster_mesh(mesh);
+	renderer->set_instances(make_transforms());
+	renderer->set_transform(Transform3D(Basis(), Vector3(100.f, 0.f, 20.f)));
+	const Vector3 camera(101.5f, 0.2f, 20.f);
+	const real_t error = 0.0005f, shadow_error = 0.02f;
+	const auto read = [&](const real_t p_error, const bool p_shadow) {
+		renderer->update(camera, error, p_error);
+		return p_shadow ? renderer->read_shadow_selection() : renderer->read_selection();
+	};
+	const TypedArray<PackedInt32Array> fine = read(0.f, false);
+	const TypedArray<PackedInt32Array> coarse = read(shadow_error, false);
+	EXPECT_TRUE(read(0.f, true) == fine);
+	EXPECT_TRUE(PackedInt32Array(coarse[0]).size() < PackedInt32Array(fine[0]).size() / 2);
+
+	renderer->set_shadow_error(shadow_error);
+	EXPECT_TRUE(read(0.f, false) == fine);
+	const TypedArray<PackedInt32Array> shadows = read(0.f, true);
+	EXPECT_TRUE(shadows == coarse);
+	for (int i = 0; i < shadows.size(); i++) {
+		EXPECT_EQ(checker.count_cracks(to_vector(shadows[i])), 0);
+	}
+
+	// Around the first two instances, in global space. More boxes than fit are merged, so nothing is missed
+	for (const int count : { 1, 40 }) {
+		std::vector<AABB> boxes(count - 1, AABB(Vector3(-900.f, 0.f, 0.f), V3(1.f)));
+		boxes.push_back(AABB(Vector3(99.f, -1.f, 12.f), Vector3(6.f, 3.f, 10.f)));
+		renderer->set_shadow_error(shadow_error, boxes);
+		EXPECT_EQ(int(renderer->get_shadow_error_exceptions().size()), MIN(count, Terrain3DClusterCuller::MAX_LIGHTS));
+		const TypedArray<PackedInt32Array> mixed = read(0.f, true);
+		for (int i = 0; i < 2; i++) {
+			EXPECT_TRUE(PackedInt32Array(mixed[i]) == PackedInt32Array(fine[i]));
+		}
+		EXPECT_TRUE(PackedInt32Array(mixed[5]) == PackedInt32Array(coarse[5]));
+	}
+	// Next to the surface of an instance that is 3 times as large, but far from its center. Then just too far
+	const TypedArray<Transform3D> transforms = make_transforms();
+	const Vector3 center = Vector3(100.f, 0.f, 20.f) + Transform3D(transforms[2]).origin;
+	renderer->set_shadow_error(shadow_error, { AABB(center + Vector3(2.9f, 0.f, 0.f), V3(0.1f)) });
+	EXPECT_TRUE(PackedInt32Array(read(0.f, true)[2]) == PackedInt32Array(fine[2]));
+	renderer->set_shadow_error(shadow_error, { AABB(center + Vector3(6.f, 0.f, 0.f), V3(0.1f)) });
+	EXPECT_TRUE(PackedInt32Array(read(0.f, true)[2]) == PackedInt32Array(coarse[2]));
+	renderer->set_shadow_error(0.f);
+	EXPECT_TRUE(read(0.f, true) == fine);
+}
+
 void test_gpu_changes() {
 	Ref<ClusterMesh> sphere, sheet;
 	sphere.instantiate();
@@ -856,6 +909,7 @@ void test_cluster_renderer(Terrain3D *p_terrain) {
 		return;
 	}
 	test_gpu_selection();
+	test_gpu_shadow_error();
 	test_gpu_changes();
 }
 

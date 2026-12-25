@@ -58,10 +58,10 @@ private:
 	// update just the cells marked modified, leaving existing MMIs of unchanged cells as they are.
 	V2IIntPair _queued_full_updates;
 
+	static constexpr real_t CLUSTER_SHADOW_TEXELS = 0.5f; // By which shadows of clusters may be wrong
 	// Meshes with Terrain3DMeshAsset::use_clusters are drawn by one Terrain3DClusterRenderer each, instead of the MMIs
 	// above. Each frame decides which of the two can draw the mesh, and switching destroys one and builds the other from
 	// region data before anything is drawn. If the mesh has a shadow impostor, that LOD still uses MMIs
-	static constexpr real_t CLUSTER_PIXEL_ERROR = 1.f; // On screen, by which simplified clusters may be wrong
 	static constexpr real_t CLUSTER_ANCHOR_DISTANCE = 4096.f;
 	static constexpr int CLUSTER_MAX_DRAWS = 1 << 21; // Uses up to 160MB for each list
 
@@ -94,6 +94,7 @@ private:
 	// Reflection probes see the terrain from elsewhere, so must be known. Searching for them every frame is too slow
 	HashSet<uint64_t> _probes;
 	HashSet<uint64_t> _height_fields; // Also colliders of particles, which only need everything to be drawn
+	HashSet<uint64_t> _lights; // And lights, to know how much detail their shadows can have
 	ClusterCulling _cluster_culling = Terrain3DClusterRenderer::CULLING_OCCLUSION;
 	Ref<Terrain3DClusterCuller> _culler; // While clusters are drawn
 	Ref<World3D> _culler_world;
@@ -126,6 +127,8 @@ private:
 	void _release_culler();
 	void _update_culler(const std::vector<ClusterViewer> &p_viewers);
 	ClusterCulling _get_culling(const ClusterViewer &p_viewer) const;
+	real_t _get_shadow_texel(const ClusterViewer &p_viewer) const;
+	std::vector<AABB> _get_near_lights() const;
 	std::vector<ClusterViewer> _get_viewers() const;
 	String _get_cluster_problem(ClusterState &p_state, const std::vector<ClusterViewer> &p_viewers, const bool p_is_active) const;
 	void _set_tracking_probes(const bool p_enabled);

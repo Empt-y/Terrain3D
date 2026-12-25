@@ -77,9 +77,10 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer Culling {
 	float margin; // For rounding errors
 	uint flags;
 	uint depth_levels;
+	uint light_count;
 	uint pad0;
-	uint pad1;
 	uvec4 depth_offsets[4]; // Where each level starts
+	vec4 lights[32]; // Local. Lowest and highest corner of what each reaches. For params.shadow_error in cluster_select.glsl
 } culling;
 layout(set = 0, binding = 5, std430) restrict readonly buffer DepthPyramid { float depth_pyramid[]; }; // From cluster_depth.glsl
 

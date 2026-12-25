@@ -31,6 +31,10 @@ layout(push_constant, std430) uniform Params {
 	float shadow_range_begin;
 	float shadow_range_end;
 	uint mode;
+	float shadow_error; // Instead of error, for shadows. Except near culling.lights, which may show more detail
+	float mesh_radius; // Around the origin
+	float pad0;
+	float pad1;
 } params;
 
 // The last allows any error, which leaves the fewest clusters possible
@@ -77,17 +81,22 @@ void main() {
 	precise vec3 camera = vec3(dot(instance.inverse[0], world_camera), dot(instance.inverse[1], world_camera), dot(instance.inverse[2], world_camera));
 	precise float error = params.error_per_distance * instance.center.w;
 	precise float base_error = params.error * instance.base_error_scale;
+	const vec3 origin = vec3(instance.transform[0].w, instance.transform[1].w, instance.transform[2].w);
+	const float reach = params.mesh_radius / instance.base_error_scale; // Divided by one over the scale
+	bool is_near_light = false;
+	for (uint i = 0; i < culling.light_count; i++) {
+		is_near_light = is_near_light || (all(greaterThanEqual(origin + reach, culling.lights[i * 2].xyz)) && all(lessThanEqual(origin - reach, culling.lights[i * 2 + 1].xyz)));
+	}
+	precise float shadow_base_error = (is_near_light ? params.error : params.shadow_error) * instance.base_error_scale;
 
 	if ((params.mode & MODE_COUNT) != 0) {
 		is_visible = is_visible && (!use_frustum || is_in_frustum(cluster.sphere, instance));
 		for (uint i = 0; i < STEPS && (is_visible || casts_shadow); i++) {
-			if (is_picked(cluster, camera, error, base_error, i)) {
-				if (is_visible) {
-					atomicAdd(counts[params.surface].histogram[i], 1);
-				}
-				if (casts_shadow) {
-					atomicAdd(counts[params.surface].shadow_histogram[i], 1);
-				}
+			if (is_visible && is_picked(cluster, camera, error, base_error, i)) {
+				atomicAdd(counts[params.surface].histogram[i], 1);
+			}
+			if (casts_shadow && is_picked(cluster, camera, error, shadow_base_error, i)) {
+				atomicAdd(counts[params.surface].shadow_histogram[i], 1);
 			}
 		}
 		return;
@@ -118,7 +127,7 @@ void main() {
 			}
 		}
 	}
-	if (casts_shadow && is_picked(cluster, camera, error, base_error, counts[params.surface].shadow_step)) {
+	if (casts_shadow && is_picked(cluster, camera, error, shadow_base_error, counts[params.surface].shadow_step)) {
 		atomicAdd(counts[params.surface].shadow_triangles, cluster.triangle_count);
 		const uint index = atomicAdd(counts[params.surface].shadow_clusters, 1);
 		if (index < params.max_shadow_draws) {
