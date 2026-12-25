@@ -334,7 +334,7 @@ String Terrain3DClusterMaterial::get_code(const BaseMaterial3D *p_mat) {
 	return code + get_vertex_code(p_mat) + get_fragment_code(p_mat, orm);
 }
 
-void Terrain3DClusterMaterial::copy_parameters(const BaseMaterial3D *p_from, const Ref<ShaderMaterial> &p_to) {
+void Terrain3DClusterMaterial::copy_parameters(const BaseMaterial3D *p_from, const Ref<ShaderMaterial> &p_to, const bool p_copy_priority) {
 	const auto set = [&p_to](const StringName &p_name, const Variant &p_value) {
 		if (p_to->get_shader_parameter(p_name) != p_value) {
 			p_to->set_shader_parameter(p_name, p_value);
@@ -344,7 +344,7 @@ void Terrain3DClusterMaterial::copy_parameters(const BaseMaterial3D *p_from, con
 		const Ref<Texture2D> texture = p_from->get_texture(p_param);
 		set(p_name, texture.is_valid() ? Variant(texture) : Variant());
 	};
-	if (p_to->get_render_priority() != p_from->get_render_priority()) {
+	if (p_copy_priority && p_to->get_render_priority() != p_from->get_render_priority()) {
 		p_to->set_render_priority(p_from->get_render_priority());
 	}
 	set("albedo", p_from->get_albedo());

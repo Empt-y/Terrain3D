@@ -7,6 +7,7 @@
 #include "godot_compat.h"
 #include "register_types.h"
 #include "terrain_3d.h"
+#include "terrain_3d_cluster_culler.h"
 #include "terrain_3d_cluster_mesh.h"
 #include "terrain_3d_cluster_renderer.h"
 #include "terrain_3d_editor.h"
@@ -19,6 +20,7 @@ void initialize_terrain_3d_module(ModuleInitializationLevel p_level) {
 	ClassDB::register_class<Terrain3D>();
 	ClassDB::register_abstract_class<Terrain3DAssetResource>();
 	ClassDB::register_class<Terrain3DAssets>();
+	ClassDB::register_internal_class<Terrain3DClusterCuller>();
 	ClassDB::register_class<Terrain3DClusterMesh>();
 	ClassDB::register_class<Terrain3DClusterRenderer>();
 	ClassDB::register_class<Terrain3DData>();

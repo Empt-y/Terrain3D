@@ -23,12 +23,18 @@
 		This is a work in progress, with these limits:
 		- Materials of the mesh are not used. Set [member materials], or change the one from [method get_material].
 		- All viewports and shadows show the clusters that were picked for the last camera given to [method update].
-		- Clusters that are off screen, or hidden behind others, are also drawn.
+		- Clusters that are off screen, or hidden behind others, are also drawn. Only [Terrain3DInstancer] can leave them out, see [member Terrain3DInstancer.cluster_culling].
 		- The Compatibility renderer is not supported.
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="get_culling" qualifiers="const">
+			<return type="int" enum="Terrain3DClusterRenderer.Culling" />
+			<description>
+				Returns what is left out now. This can be less than [member Terrain3DInstancer.cluster_culling], where the reasons are listed.
+			</description>
+		</method>
 		<method name="get_drawn_cluster_count" qualifiers="const">
 			<return type="int" />
 			<description>
@@ -53,10 +59,22 @@
 				Returns the material used to draw surfaces without one in [member materials]. Its [code]albedo[/code] and [code]roughness[/code] parameters can be changed. Don't replace the shader, as it reads the clusters.
 			</description>
 		</method>
+		<method name="get_wanted_cluster_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many clusters were needed for one surface a few frames ago, if that was more than there was space for, otherwise 0. See [member max_clusters].
+			</description>
+		</method>
 		<method name="is_supported" qualifiers="static">
 			<return type="bool" />
 			<description>
 				Returns false if clusters can't be drawn, as there is no [RenderingDevice]. This is the case in the Compatibility renderer, and with [code]--headless[/code].
+			</description>
+		</method>
+		<method name="read_late_count">
+			<return type="int" />
+			<description>
+				Returns how many clusters were hidden in the last frame, but found to be visible while rendering this frame. This waits for the GPU, which is very slow, so only use it for debugging.
 			</description>
 		</method>
 		<method name="read_selection">
@@ -69,6 +87,13 @@
 			<return type="PackedInt32Array[]" />
 			<description>
 				As [method read_selection], but returns the clusters that cast shadows.
+			</description>
+		</method>
+		<method name="set_timestamps_enabled" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="enabled" type="bool" />
+			<description>
+				If enabled, the GPU time of picking clusters is captured, for [method RenderingDevice.get_captured_timestamp_gpu_time]. The names are [code]Terrain3D Select Begin[/code] and [code]Terrain3D Select End[/code] for each renderer, and [code]Terrain3D Retest Begin[/code], [code]Terrain3D Retest Depth[/code] and [code]Terrain3D Retest End[/code] in the middle of rendering.
 			</description>
 		</method>
 		<method name="update">
@@ -101,7 +126,7 @@
 			A material for each surface of the mesh. Its look is copied, and updated when it changes. Only opaque [StandardMaterial3D] and [ORMMaterial3D] are supported, without features listed in [member Terrain3DMeshAsset.use_clusters]. Others are ignored.
 		</member>
 		<member name="max_clusters" type="int" setter="set_max_clusters" getter="get_max_clusters" default="262144">
-			The most clusters that can be drawn at once for each surface. The memory used is up to 80 bytes for each, and the same for shadows. If more are needed, some are left out and a warning is shown.
+			The most clusters that can be drawn at once for each surface. The memory used is up to 80 bytes for each, the same for shadows, and about the same again for culling. If more are needed, everything is drawn with less detail so that it fits. There is always space for the lowest detail of all instances, even if this is less.
 		</member>
 		<member name="scenario" type="RID" setter="set_scenario" getter="get_scenario" default="RID()">
 			The world to draw in, from [member World3D.scenario].
@@ -113,4 +138,15 @@
 			If false, nothing is drawn, and [method update] does nothing.
 		</member>
 	</members>
+	<constants>
+		<constant name="CULLING_NONE" value="0" enum="Culling">
+			Everything is drawn.
+		</constant>
+		<constant name="CULLING_FRUSTUM" value="1" enum="Culling">
+			Clusters that are off screen aren't drawn.
+		</constant>
+		<constant name="CULLING_OCCLUSION" value="2" enum="Culling">
+			Clusters that are off screen, or hidden behind other things, aren't drawn.
+		</constant>
+	</constants>
 </class>

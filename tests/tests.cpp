@@ -29,6 +29,7 @@ const TestSuite SUITES[] = {
 	{ "cluster_renderer", test_cluster_renderer },
 	{ "cluster_assets", test_cluster_assets },
 	{ "cluster_instancer", test_cluster_instancer },
+	{ "cluster_culling", test_cluster_culling },
 };
 
 } // namespace

@@ -787,15 +787,47 @@ void test_gpu_changes() {
 	EXPECT_EQ(selections.size(), many.size());
 	EXPECT_EQ(missing, 0);
 
-	// Never writes more than there is space for
+	// There is always space for the lowest detail of all instances
 	renderer->set_max_clusters(100);
 	renderer->update(camera, 0.f);
 	selections = renderer->read_selection();
-	int drawn = 0;
+	missing = 0;
 	for (int i = 0; i < selections.size(); i++) {
-		drawn += PackedInt32Array(selections[i]).size();
+		missing += PackedInt32Array(selections[i]).size() == 1 ? 0 : 1;
 	}
-	EXPECT_EQ(drawn, 100);
+	EXPECT_EQ(selections.size(), many.size());
+	EXPECT_EQ(missing, 0);
+
+	// With too little space there is less detail in the same frame, but never a hole
+	const CrackChecker checker(sphere);
+	many.resize(200);
+	renderer->set_cluster_mesh(sphere);
+	renderer->set_instances(many);
+	int last_count = 1 << 30;
+	for (const int max_clusters : { 1 << 18, 5000, 3000, 1000, 500, 1 }) {
+		renderer->set_max_clusters(max_clusters);
+		renderer->update(camera, 0.0005f);
+		for (const bool is_shadow : { false, true }) {
+			selections = is_shadow ? renderer->read_shadow_selection() : renderer->read_selection();
+			int drawn = 0, cracks = 0, empty = 0;
+			for (int i = 0; i < selections.size(); i++) {
+				const std::vector<int> selection = to_vector(selections[i]);
+				drawn += int(selection.size());
+				empty += selection.empty();
+				cracks += checker.count_cracks(selection);
+			}
+			UtilityFunctions::print("Space for ", max_clusters, is_shadow ? ", shadows: " : ": ", drawn, " clusters, ", cracks, " cracks");
+			EXPECT_EQ(selections.size(), many.size());
+			EXPECT_EQ(empty, 0);
+			EXPECT_EQ(cracks, 0);
+			EXPECT_TRUE(drawn <= MAX(max_clusters, 200));
+			if (is_shadow) {
+				EXPECT_TRUE(drawn <= last_count);
+				last_count = drawn;
+			}
+		}
+	}
+	EXPECT_EQ(last_count, 200);
 
 	renderer->set_max_clusters(Renderer::DEFAULT_MAX_CLUSTERS);
 	renderer->set_instances(TypedArray<Transform3D>());

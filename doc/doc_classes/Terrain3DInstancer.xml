@@ -196,6 +196,15 @@
 		</method>
 	</methods>
 	<members>
+		<member name="cluster_culling" type="int" setter="set_cluster_culling" getter="get_cluster_culling" enum="Terrain3DClusterRenderer.Culling" default="2" experimental="">
+			What is left out when drawing meshes with [member Terrain3DMeshAsset.use_clusters]. Shadows are always complete. Turn this off only for testing. It isn't saved.
+			- None - Draws everything.
+			- Frustum - Leaves out clusters that are off screen.
+			- Occlusion - Also leaves out clusters that are hidden behind other opaque objects.
+			With occlusion, clusters that were hidden in the last frame are tested again while rendering. If they have come into view, they are drawn in the same frame together with transparent objects. In that one frame they don't receive screen space effects such as SSAO, SSIL and SSR, and transparent materials that read the depth or screen texture don't see them. If this is noticeable, use Frustum.
+			The test uses a compositor effect. It runs along with a [Compositor] on your [Camera3D] or [WorldEnvironment], which isn't changed. A compositor that was set with [method RenderingServer.camera_set_compositor] or [method RenderingServer.scenario_set_compositor] is replaced.
+			Everything is drawn if SDFGI is enabled, or if there is a visible [GPUParticlesCollisionHeightField3D] in the world, as these also use the clusters picked for the camera.
+		</member>
 		<member name="mode" type="int" setter="set_mode" getter="get_mode" enum="Terrain3DInstancer.InstancerMode" default="1">
 			Normal - Generates MMIs and renders  all instances as normal.
 			Disabled - prevents the instancer from creating any MultiMeshInstance3Ds.

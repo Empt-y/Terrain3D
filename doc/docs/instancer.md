@@ -167,6 +167,8 @@ Enable [use_clusters](../api/class_terrain3dmeshasset.rst#class-terrain3dmeshass
 
 The other LOD meshes aren't drawn, except by `shadow_impostor`. The range of `last_lod` and `last_shadow_lod` still limit how far instances and shadows are visible.
 
+Clusters that are off screen, or hidden behind other opaque objects, aren't drawn. Their shadows are. In the one frame in which hidden clusters come into view, they are drawn without SSAO and other screen space effects. See [cluster_culling](../api/class_terrain3dinstancer.rst#class-terrain3dinstancer-property-cluster-culling) to change this.
+
 Clusters are built in the background after loading. Until they are ready, or if they can't be used, the normal LODs are drawn. This happens with transparent or custom materials, a fade margin, reflection probes, or more than one camera. The [full list](../api/class_terrain3dmeshasset.rst#class-terrain3dmeshasset-property-use-clusters) is in the API. To learn why a mesh isn't using them, print `terrain.instancer.get_cluster_status(mesh_id)`.
 
 ### Shadow Performance

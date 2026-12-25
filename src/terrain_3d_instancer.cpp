@@ -29,6 +29,7 @@ void Terrain3DInstancer::_process_updates() {
 	}
 	IS_DATA_INIT(VOID);
 	if (!_terrain->is_inside_tree()) {
+		_release_culler();
 		return;
 	}
 	if (!_queued_updates.is_empty()) {
@@ -426,6 +427,9 @@ void Terrain3DInstancer::_update_origin() {
 			clusters.value.renderer->teleport();
 		}
 	}
+	if (_culler.is_valid()) {
+		_culler->invalidate();
+	}
 }
 
 void Terrain3DInstancer::_update_vertex_spacing(const real_t p_vertex_spacing) {
@@ -610,15 +614,18 @@ void Terrain3DInstancer::_set_tracking_probes(const bool p_enabled) {
 	const Callable added = callable_mp(this, &Terrain3DInstancer::_on_node_added);
 	const Callable removed = callable_mp(this, &Terrain3DInstancer::_on_node_removed);
 	_probes.clear();
+	_height_fields.clear();
 	_probe_tree_id = 0;
 	if (p_enabled) {
 		tree = _terrain->get_tree();
 		_probe_tree_id = tree->get_instance_id();
 		tree->connect("node_added", added);
 		tree->connect("node_removed", removed);
-		const TypedArray<Node> nodes = tree->get_root()->find_children("*", "ReflectionProbe", true, false);
-		for (int i = 0; i < nodes.size(); i++) {
-			_on_node_added(cast_to<Node>(nodes[i]));
+		for (const char *type : { "ReflectionProbe", "GPUParticlesCollisionHeightField3D" }) {
+			const TypedArray<Node> nodes = tree->get_root()->find_children("*", type, true, false);
+			for (int i = 0; i < nodes.size(); i++) {
+				_on_node_added(cast_to<Node>(nodes[i]));
+			}
 		}
 	} else {
 		tree->disconnect("node_added", added);
@@ -629,12 +636,16 @@ void Terrain3DInstancer::_set_tracking_probes(const bool p_enabled) {
 void Terrain3DInstancer::_on_node_added(Node *p_node) {
 	if (cast_to<ReflectionProbe>(p_node)) {
 		_probes.insert(p_node->get_instance_id());
+	} else if (cast_to<GPUParticlesCollisionHeightField3D>(p_node)) {
+		_height_fields.insert(p_node->get_instance_id());
 	}
 }
 
 void Terrain3DInstancer::_on_node_removed(Node *p_node) {
 	if (cast_to<ReflectionProbe>(p_node)) {
 		_probes.erase(p_node->get_instance_id());
+	} else if (cast_to<GPUParticlesCollisionHeightField3D>(p_node)) {
+		_height_fields.erase(p_node->get_instance_id());
 	}
 }
 
@@ -666,6 +677,7 @@ std::vector<Terrain3DInstancer::ClusterViewer> Terrain3DInstancer::_get_viewers(
 		viewer.layers = viewer.camera->get_cull_mask();
 		const Ref<ViewportTexture> texture = viewport->get_texture();
 		viewer.height = MAX((texture.is_valid() ? real_t(texture->get_height()) : 1.f) * viewport->get_scaling_3d_scale(), 1.f);
+		viewer.width = MAX((texture.is_valid() ? real_t(texture->get_width()) : 1.f) * viewport->get_scaling_3d_scale(), 1.f);
 		viewer.is_xr = viewport->is_using_xr();
 		viewers.push_back(viewer);
 	}
@@ -851,7 +863,66 @@ void Terrain3DInstancer::_gather_clusters(ClusterState &p_state) {
 	p_state.dirty = false;
 }
 
+// Others than the camera may see the same clusters as the camera. Those that can't be drawn separately need all of them
+Terrain3DInstancer::ClusterCulling Terrain3DInstancer::_get_culling(const ClusterViewer &p_viewer) const {
+	const Ref<World3D> world = _terrain->get_world_3d();
+	Ref<Environment> environment = p_viewer.camera->get_environment();
+	if (environment.is_null()) {
+		environment = world->get_environment();
+	}
+	if (environment.is_null()) {
+		environment = world->get_fallback_environment();
+	}
+	if (p_viewer.is_xr || (environment.is_valid() && environment->is_sdfgi_enabled())) {
+		return Terrain3DClusterRenderer::CULLING_NONE;
+	}
+	for (const uint64_t &id : _height_fields) {
+		const GPUParticlesCollisionHeightField3D *collider = cast_to<GPUParticlesCollisionHeightField3D>(ObjectDB::get_instance(id));
+		if (collider && collider->is_visible_in_tree() && collider->get_world_3d() == world) {
+			return Terrain3DClusterRenderer::CULLING_NONE;
+		}
+	}
+	return _cluster_culling;
+}
+
+void Terrain3DInstancer::_release_culler() {
+	if (_culler.is_valid()) {
+		Terrain3DClusterCuller::release(_culler);
+		_culler.unref();
+		_culler_world.unref();
+	}
+}
+
+void Terrain3DInstancer::_update_culler(const std::vector<ClusterViewer> &p_viewers) {
+	const Ref<World3D> world = _terrain->get_world_3d();
+	bool is_needed = false;
+	std::vector<Camera3D *> cameras;
+	for (const KeyValue<int, ClusterState> &clusters : _clusters) {
+		if (clusters.value.renderer.is_null()) {
+			continue;
+		}
+		const uint32_t layers = clusters.value.asset->get_visibility_layers();
+		for (const ClusterViewer &viewer : p_viewers) {
+			if ((viewer.layers & layers) && _get_culling(viewer) != Terrain3DClusterRenderer::CULLING_NONE) {
+				is_needed = true;
+				cameras.push_back(viewer.camera);
+			}
+		}
+	}
+	if (_culler.is_valid() && (!is_needed || _culler_world != world)) {
+		_release_culler();
+	}
+	if (is_needed) {
+		if (_culler.is_null()) {
+			_culler = Terrain3DClusterCuller::acquire(world);
+			_culler_world = world;
+		}
+		_culler->prepare(get_instance_id(), cameras);
+	}
+}
+
 void Terrain3DInstancer::_draw_clusters(const std::vector<ClusterViewer> &p_viewers) {
+	_update_culler(p_viewers);
 	const Terrain3DData *data = _terrain->get_data();
 	for (KeyValue<int, ClusterState> &clusters : _clusters) {
 		ClusterState &state = clusters.value;
@@ -882,10 +953,16 @@ void Terrain3DInstancer::_draw_clusters(const std::vector<ClusterViewer> &p_view
 		if (state.dirty) {
 			_gather_clusters(state);
 		}
-		if (state.renderer->is_full() && state.renderer->get_max_clusters() < CLUSTER_MAX_DRAWS) {
-			state.renderer->set_max_clusters(state.renderer->get_max_clusters() * 2);
+		const int wanted = state.renderer->get_wanted_cluster_count();
+		if (wanted > state.renderer->get_max_clusters() && state.renderer->get_max_clusters() < CLUSTER_MAX_DRAWS) {
+			// Until this frame, there was less detail
+			state.renderer->set_max_clusters(MIN(MAX(state.renderer->get_max_clusters() * 2, wanted + wanted / 4), CLUSTER_MAX_DRAWS));
 		}
 		if (viewer) {
+			// TAA moves the camera by less than a pixel, which must stay inside
+			const real_t border = 0.01f + 4.f / MIN(viewer->width, viewer->height);
+			state.renderer->set_view(_culler, _get_culling(*viewer), viewer->camera->get_camera_transform(),
+					viewer->camera->get_camera_projection(), viewer->camera->get_far() * 1.01f, border);
 			// The size of a pixel at a distance of 1, or at any distance if orthographic
 			const real_t error = CLUSTER_PIXEL_ERROR * 2.f / (viewer->camera->get_camera_projection().columns[1][1] * viewer->height);
 			const bool is_orthogonal = viewer->camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL;
@@ -897,6 +974,7 @@ void Terrain3DInstancer::_draw_clusters(const std::vector<ClusterViewer> &p_view
 void Terrain3DInstancer::_clear_cluster_states() {
 	_clusters.clear();
 	_set_tracking_probes(false);
+	_release_culler();
 }
 
 void Terrain3DInstancer::_backup_region(const Ref<Terrain3DRegion> &p_region) {
@@ -1912,6 +1990,8 @@ void Terrain3DInstancer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("remove_instances", "global_position", "params"), &Terrain3DInstancer::remove_instances);
 	ClassDB::bind_method(D_METHOD("destroy_mmis_by_region", "region_location"), &Terrain3DInstancer::destroy_mmis_by_region);
 	ClassDB::bind_method(D_METHOD("get_mmi_region_count"), &Terrain3DInstancer::get_mmi_region_count);
+	ClassDB::bind_method(D_METHOD("set_cluster_culling", "culling"), &Terrain3DInstancer::set_cluster_culling);
+	ClassDB::bind_method(D_METHOD("get_cluster_culling"), &Terrain3DInstancer::get_cluster_culling);
 	ClassDB::bind_method(D_METHOD("is_drawing_clusters", "mesh_id"), &Terrain3DInstancer::is_drawing_clusters);
 	ClassDB::bind_method(D_METHOD("get_cluster_status", "mesh_id"), &Terrain3DInstancer::get_cluster_status);
 	ClassDB::bind_method(D_METHOD("get_cluster_renderer", "mesh_id"), &Terrain3DInstancer::get_cluster_renderer);
@@ -1925,4 +2005,5 @@ void Terrain3DInstancer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("swap_ids", "src_id", "dest_id"), &Terrain3DInstancer::swap_ids);
 
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Disabled,Normal"), "set_mode", "get_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "cluster_culling", PROPERTY_HINT_ENUM, "None,Frustum,Occlusion"), "set_cluster_culling", "get_cluster_culling");
 }

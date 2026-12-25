@@ -83,14 +83,20 @@ private:
 	};
 	HashMap<int, ClusterState> _clusters; // From mesh_id
 
+	using ClusterCulling = Terrain3DClusterRenderer::Culling;
 	struct ClusterViewer {
 		Camera3D *camera = nullptr;
 		uint32_t layers = 0;
 		real_t height = 1.f; // In pixels
+		real_t width = 1.f;
 		bool is_xr = false;
 	};
 	// Reflection probes see the terrain from elsewhere, so must be known. Searching for them every frame is too slow
 	HashSet<uint64_t> _probes;
+	HashSet<uint64_t> _height_fields; // Also colliders of particles, which only need everything to be drawn
+	ClusterCulling _cluster_culling = Terrain3DClusterRenderer::CULLING_OCCLUSION;
+	Ref<Terrain3DClusterCuller> _culler; // While clusters are drawn
+	Ref<World3D> _culler_world;
 	uint64_t _probe_tree_id = 0;
 
 	InstancerMode _mode = NORMAL;
@@ -117,6 +123,9 @@ private:
 	void _gather_clusters(ClusterState &p_state);
 	void _draw_clusters(const std::vector<ClusterViewer> &p_viewers);
 	void _clear_cluster_states();
+	void _release_culler();
+	void _update_culler(const std::vector<ClusterViewer> &p_viewers);
+	ClusterCulling _get_culling(const ClusterViewer &p_viewer) const;
 	std::vector<ClusterViewer> _get_viewers() const;
 	String _get_cluster_problem(ClusterState &p_state, const std::vector<ClusterViewer> &p_viewers, const bool p_is_active) const;
 	void _set_tracking_probes(const bool p_enabled);
@@ -142,6 +151,9 @@ public:
 	bool is_drawing_clusters(const int p_mesh_id) const { return _has_active_clusters(p_mesh_id); }
 	String get_cluster_status(const int p_mesh_id) const;
 	Ref<Terrain3DClusterRenderer> get_cluster_renderer(const int p_mesh_id) const;
+	void set_cluster_culling(const Terrain3DClusterRenderer::Culling p_culling) { _cluster_culling = Terrain3DClusterRenderer::Culling(CLAMP(int(p_culling), 0, int(Terrain3DClusterRenderer::CULLING_MAX) - 1)); }
+	Terrain3DClusterRenderer::Culling get_cluster_culling() const { return _cluster_culling; }
+	Ref<Terrain3DClusterCuller> get_cluster_culler() const { return _culler; }
 
 	void clear_by_mesh(const int p_mesh_id);
 	void clear_by_location(const Vector2i &p_region_loc, const int p_mesh_id);

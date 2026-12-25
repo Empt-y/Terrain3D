@@ -126,5 +126,6 @@ void test_cluster_mesh(Terrain3D *p_terrain);
 void test_cluster_renderer(Terrain3D *p_terrain);
 void test_cluster_assets(Terrain3D *p_terrain);
 void test_cluster_instancer(Terrain3D *p_terrain);
+void test_cluster_culling(Terrain3D *p_terrain);
 
 #endif // TERRAIN3D_TESTS_H

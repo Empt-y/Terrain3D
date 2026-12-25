@@ -140,6 +140,7 @@ std::vector<DrawnInstance> get_drawn_instances(const Ref<Terrain3DClusterRendere
 
 // Compares what the GPU draws with the region data. MMIs of this mesh mustn't exist, unless it has a shadow impostor
 void check_drawn(Terrain3D *p_terrain, const int p_id, const int p_line) {
+	p_terrain->get_instancer()->set_cluster_culling(Terrain3DClusterRenderer::CULLING_NONE);
 	draw_frame();
 	const Ref<Terrain3DClusterRenderer> renderer = p_terrain->get_instancer()->get_cluster_renderer(p_id);
 	if (renderer.is_null()) {
@@ -230,6 +231,7 @@ struct TestScene {
 		camera->set_far(4000.f);
 		camera->make_current();
 		terrain->set_camera(camera);
+		terrain->get_instancer()->set_cluster_culling(Terrain3DClusterRenderer::CULLING_NONE); // To compare all instances
 		terrain->get_assets()->set_mesh_asset(0, make_asset("A"));
 		terrain->get_assets()->set_mesh_asset(1, make_asset("B", 3, make_material(Color(.1f, .8f, .3f))));
 	}
@@ -720,6 +722,18 @@ void test_viewers(Terrain3D *p_terrain) {
 	count_clusters(Vector3(0.f, 60.f, 80.f));
 	CHECK_DRAWN(0);
 
+	// Makes more space when there isn't enough. Until then all instances are still drawn
+	const Ref<Terrain3DClusterRenderer> renderer = instancer->get_cluster_renderer(0);
+	scene.camera->set_position(Vector3(0.f, 15.f, 0.f));
+	draw_frame();
+	const PackedByteArray draws = renderer->read_draws(false);
+	renderer->set_max_clusters(150);
+	for (int i = 0; i < 20; i++) {
+		CHECK_DRAWN(0);
+	}
+	EXPECT_TRUE(renderer->get_max_clusters() > 150);
+	EXPECT_EQ(renderer->read_draws(false).size(), draws.size());
+
 	// Another viewport in the same world
 	SubViewport *viewport = memnew(SubViewport);
 	viewport->set_size(V2I(64));
@@ -807,9 +821,89 @@ void test_streamed(Terrain3D *p_terrain) {
 	CHECK_DRAWN(0);
 }
 
+// What is culled is tested in test_cluster_culling.cpp. This tests when
+void test_culling(Terrain3D *p_terrain) {
+	using Renderer = Terrain3DClusterRenderer;
+	TestScene scene(p_terrain, Vector3(0.f, 20.f, 0.f));
+	Terrain3D *terrain = scene.terrain;
+	Terrain3DInstancer *instancer = terrain->get_instancer();
+	scene.add_regions();
+	add_instances(terrain, 0, 200, SIZE - 2.f);
+	terrain->get_assets()->get_mesh_asset(0)->set_use_clusters(true);
+	EXPECT_TRUE(wait_for_clusters(terrain, 0));
+	scene.camera->set_rotation(Vector3(-.3f, 0.f, 0.f)); // Half of the instances are behind it
+	scene.camera->force_update_transform();
+	const Ref<Renderer> renderer = instancer->get_cluster_renderer(0);
+	const auto draw_with = [&](const Renderer::Culling p_culling) {
+		instancer->set_cluster_culling(p_culling);
+		for (int i = 0; i < 3; i++) {
+			draw_frame();
+		}
+		return renderer->get_culling();
+	};
+	EXPECT_EQ(draw_with(Renderer::CULLING_NONE), Renderer::CULLING_NONE);
+	EXPECT_TRUE(instancer->get_cluster_culler().is_null());
+	const TypedArray<PackedInt32Array> all = renderer->read_selection();
+	const TypedArray<PackedInt32Array> shadows = renderer->read_shadow_selection();
+	int counts[Renderer::CULLING_MAX] = {};
+	for (const Renderer::Culling culling : { Renderer::CULLING_NONE, Renderer::CULLING_FRUSTUM, Renderer::CULLING_OCCLUSION }) {
+		EXPECT_EQ(draw_with(culling), culling);
+		EXPECT_TRUE(renderer->read_shadow_selection() == shadows);
+		const TypedArray<PackedInt32Array> drawn = renderer->read_selection();
+		for (int i = 0; i < drawn.size(); i++) {
+			for (const int id : PackedInt32Array(drawn[i])) {
+				counts[culling]++;
+				EXPECT_TRUE(PackedInt32Array(all[i]).has(id));
+			}
+		}
+	}
+	UtilityFunctions::print("Without culling, frustum, occlusion: ", counts[0], ", ", counts[1], ", ", counts[2], " clusters");
+	EXPECT_TRUE(counts[1] > 0 && counts[1] < counts[0] * 3 / 4);
+	EXPECT_TRUE(counts[2] > 0 && counts[2] <= counts[1]);
+
+	// SDFGI sees the visible instances from elsewhere, and so do height fields for particles
+	Ref<Environment> environment;
+	environment.instantiate();
+	scene.camera->set_environment(environment);
+	EXPECT_EQ(draw_with(Renderer::CULLING_OCCLUSION), Renderer::CULLING_OCCLUSION);
+	environment->set_sdfgi_enabled(true);
+	EXPECT_EQ(draw_with(Renderer::CULLING_OCCLUSION), Renderer::CULLING_NONE);
+	EXPECT_TRUE(renderer->read_selection() == all);
+	environment->set_sdfgi_enabled(false);
+	EXPECT_EQ(draw_with(Renderer::CULLING_OCCLUSION), Renderer::CULLING_OCCLUSION);
+	GPUParticlesCollisionHeightField3D *collider = memnew(GPUParticlesCollisionHeightField3D);
+	terrain->get_parent()->add_child(collider);
+	EXPECT_EQ(draw_with(Renderer::CULLING_OCCLUSION), Renderer::CULLING_NONE);
+	collider->set_visible(false);
+	EXPECT_EQ(draw_with(Renderer::CULLING_OCCLUSION), Renderer::CULLING_OCCLUSION);
+	remove_from_tree(collider);
+	memdelete(collider);
+	EXPECT_EQ(draw_with(Renderer::CULLING_OCCLUSION), Renderer::CULLING_OCCLUSION);
+
+	// Two terrains in one world use the same camera
+	{
+		TestScene other(p_terrain, Vector3(0.f, 20.f, 0.f));
+		other.add_regions();
+		add_instances(other.terrain, 0, 200, SIZE - 2.f);
+		other.terrain->get_assets()->get_mesh_asset(0)->set_use_clusters(true);
+		EXPECT_TRUE(wait_for_clusters(other.terrain, 0));
+		other.terrain->get_instancer()->set_cluster_culling(Renderer::CULLING_OCCLUSION);
+		EXPECT_EQ(draw_with(Renderer::CULLING_OCCLUSION), Renderer::CULLING_OCCLUSION);
+		EXPECT_TRUE(instancer->get_cluster_culler().is_valid());
+		EXPECT_TRUE(instancer->get_cluster_culler() == other.terrain->get_instancer()->get_cluster_culler());
+		rs()->force_sync();
+		EXPECT_TRUE(instancer->get_cluster_culler()->is_running());
+	}
+	EXPECT_EQ(draw_with(Renderer::CULLING_OCCLUSION), Renderer::CULLING_OCCLUSION);
+	rs()->force_sync();
+	EXPECT_TRUE(instancer->get_cluster_culler()->is_running());
+	EXPECT_TRUE(renderer->read_shadow_selection() == shadows);
+}
+
 void test_leaks(Terrain3D *p_terrain) {
 	using Usage = std::vector<int64_t>;
 	const auto get_usage = []() {
+		rs()->force_sync(); // Frames that are waiting to be drawn also hold objects
 		return Usage({ int64_t(Performance::get_singleton()->get_monitor(Performance::OBJECT_COUNT)),
 				int64_t(rs()->get_rendering_info(RenderingServer::RENDERING_INFO_BUFFER_MEM_USED)),
 				int64_t(rs()->get_rendering_info(RenderingServer::RENDERING_INFO_TEXTURE_MEM_USED)) });
@@ -823,6 +917,7 @@ void test_leaks(Terrain3D *p_terrain) {
 				TestScene scene(p_terrain);
 				Terrain3D *terrain = scene.terrain;
 				scene.add_regions();
+				terrain->get_instancer()->set_cluster_culling(Terrain3DClusterRenderer::CULLING_OCCLUSION);
 				add_instances(terrain, 0, 100, SIZE - 2.f);
 				const Ref<Terrain3DMeshAsset> ma = terrain->get_assets()->get_mesh_asset(0);
 				for (int j = 0; j < 4; j++) {
@@ -879,5 +974,6 @@ void test_cluster_instancer(Terrain3D *p_terrain) {
 	test_settings(p_terrain);
 	test_viewers(p_terrain);
 	test_streamed(p_terrain);
+	test_culling(p_terrain);
 	test_leaks(p_terrain);
 }

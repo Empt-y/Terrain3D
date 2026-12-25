@@ -21,7 +21,7 @@ const char *get_problem(const Ref<Material> &p_material);
 uint64_t get_code_key(const BaseMaterial3D *p_material);
 String get_code(const BaseMaterial3D *p_material);
 // Copies colors, textures and so on. Only changes values that are different, so can be called every frame
-void copy_parameters(const BaseMaterial3D *p_from, const Ref<ShaderMaterial> &p_to);
+void copy_parameters(const BaseMaterial3D *p_from, const Ref<ShaderMaterial> &p_to, const bool p_copy_priority = true);
 
 // A minimal shader for casting shadows
 String get_shadow_code(const BaseMaterial3D::CullMode p_cull_mode);
