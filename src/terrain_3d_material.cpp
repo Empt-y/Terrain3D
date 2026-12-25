@@ -709,7 +709,7 @@ void Terrain3DMaterial::_update_uniforms(const RID &p_material, const uint32_t p
 		}
 	}
 
-	TypedArray<Vector2i> region_locations = data->get_region_locations();
+	TypedArray<Vector2i> region_locations = data->get_shader_region_locations();
 	PackedVector2Array padded_locations;
 	padded_locations.resize(_max_regions);
 	Vector2 *padded_locations_ptr = padded_locations.ptrw();
@@ -857,8 +857,10 @@ void Terrain3DMaterial::destroy() {
 }
 
 void Terrain3DMaterial::update(uint32_t p_flags) {
-	// Ensure *all* FULL_REBUILD bits are set
-	if ((p_flags & FULL_REBUILD) == FULL_REBUILD) {
+	// Test the dedicated shader bit only: FULL_REBUILD is a superset mask, and
+	// `& FULL_REBUILD` matched every non-zero flag - a maps_changed signal
+	// (REGION_ARRAYS) regenerated and recompiled the whole shader.
+	if (p_flags & SHADER_REBUILD) {
 		_update_shader();
 	}
 	_update_uniforms(_material, p_flags);

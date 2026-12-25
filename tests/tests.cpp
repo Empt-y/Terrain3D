@@ -24,6 +24,7 @@ const TestSuite SUITES[] = {
 	{ "origin", test_origin },
 	{ "navigation", test_navigation },
 	{ "instance_collision", test_instance_collision },
+	{ "streaming", test_streaming },
 };
 
 } // namespace

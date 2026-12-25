@@ -8,6 +8,8 @@ extends EditorPlugin
 const Terrain3DUI: Script = preload("res://addons/terrain_3d/src/ui.gd")
 const ExportPlugin: Script = preload("res://addons/terrain_3d/src/export_plugin.gd")
 const ASSET_DOCK: String = "res://addons/terrain_3d/src/asset_dock.tscn"
+const StreamingDock: Script = preload("res://addons/terrain_3d/src/streaming_dock.gd")
+const StreamingHistoryPanel: Script = preload("res://addons/terrain_3d/src/streaming_history_panel.gd")
 
 # Editor Plugin
 var debug: int = 0 # Set in _edit()
@@ -15,6 +17,8 @@ var editor: Terrain3DEditor
 var editor_settings: EditorSettings
 var ui: Node # Terrain3DUI see Godot #75388
 var asset_dock: PanelContainer
+var streaming_dock: PanelContainer
+var streaming_history: PanelContainer
 var current_region_position: Vector2
 var mouse_global_position: Vector3 = Vector3.ZERO
 var godot_editor_window: Window # The Godot Editor window
@@ -78,18 +82,40 @@ func _enter_tree() -> void:
 	export_plugin.plugin = self
 	add_export_plugin(export_plugin)
 
+	EditorInterface.get_inspector().property_edited.connect(_on_property_edited)
+
 
 func _exit_tree() -> void:
 	if debug:
 		print("Terrain3DEditorPlugin: _exit_tree")
 	asset_dock.remove_dock(true)
 	asset_dock.queue_free()
+	EditorInterface.get_inspector().property_edited.disconnect(_on_property_edited)
+	if streaming_dock:
+		streaming_dock.remove_dock() # frees the dock subtree itself
+		streaming_history.remove_dock()
 	ui.queue_free()
 	editor.free()
 
 	scene_changed.disconnect(_on_scene_changed)
 	godot_editor_window.focus_entered.disconnect(_on_godot_focus_entered)
 	remove_export_plugin(export_plugin)
+
+
+func _on_property_edited(p_property: String) -> void:
+	if p_property.begins_with("streaming_"):
+		update_streaming_docks()
+
+
+## Creates the streaming docks the first time a terrain is streamed in the editor
+func update_streaming_docks() -> void:
+	if not streaming_dock and is_terrain_valid() and terrain.is_streaming_active():
+		streaming_dock = StreamingDock.new()
+		streaming_dock.initialize(self)
+		streaming_history = StreamingHistoryPanel.new()
+		streaming_history.initialize(self)
+	if streaming_dock:
+		streaming_dock.set_terrain(terrain)
 
 
 func _on_godot_focus_entered() -> void:
@@ -142,6 +168,7 @@ func _edit(p_object: Object) -> void:
 		if not terrain.assets_changed.is_connected(asset_dock.update_assets):
 			terrain.assets_changed.connect(asset_dock.update_assets)
 		asset_dock.update_assets()
+		update_streaming_docks()
 	else:
 		_clear()
 
