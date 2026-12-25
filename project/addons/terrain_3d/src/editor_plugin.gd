@@ -76,6 +76,9 @@ var shortcut_defaults: Dictionary[String, Array] = {
 	"Spray Texture": [KEY_V],
 	"Paint Autoshader": [KEY_A],
 	"Inverse Slope Range": [KEY_T],
+	# With the slope tool, these take priority over others with the same key
+	"Pick Slope Start": [KEY_1, KEY_KP_1],
+	"Pick Slope End": [KEY_2, KEY_KP_2],
 }
 var shortcuts: Dictionary[String, Shortcut] # Shared with the editor settings, so always current
 
@@ -419,6 +422,9 @@ func _read_input(p_event: InputEvent = null) -> AfterGUIInput:
 
 # Returns true if hotkey matches and operation triggered
 func consume_hotkey(p_event: InputEventKey) -> bool:
+	if ui.operation_builder and ui.operation_builder.try_consume_hotkey(p_event):
+		return true
+
 	# Handle repeatable keys
 	match get_hotkey(p_event):
 		"Decrease Tool Size":

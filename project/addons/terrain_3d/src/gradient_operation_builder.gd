@@ -55,3 +55,16 @@ func apply_operation(p_editor: Terrain3DEditor, p_global_position: Vector3, p_ca
 	p_editor.stop_operation()
 	
 	_get_point_picker().clear()
+
+
+func try_consume_hotkey(p_event: InputEventKey) -> bool:
+	if p_event.is_echo():
+		return false
+	var shortcuts: Dictionary[String, Shortcut] = tool_settings.plugin.shortcuts
+	if shortcuts["Pick Slope Start"].matches_event(p_event):
+		_get_point_picker().buttons[0].pressed.emit()
+	elif shortcuts["Pick Slope End"].matches_event(p_event):
+		_get_point_picker().buttons[1].pressed.emit()
+	else:
+		return false
+	return true

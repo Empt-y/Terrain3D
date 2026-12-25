@@ -90,6 +90,7 @@ The mouse must be in the 3D Viewport with Terrain3D selected for these to work.
 *This is not to be confused* with the slope range filter on the [settings bar](user_interface.md#tool-settings-bar).
 
 * <kbd>LMB</kbd> - Set points to automatically create a slope, or if `Drawable` is checked, manually sculpt between points.
+* <kbd>1</kbd> and <kbd>2</kbd> - Pick the **start** or **end** point again. These replace the overlay toggles while using this tool.
 * <kbd>Shift + LMB</kbd> - **Smooth** the terrain height.
 
 ### Paint Tool
