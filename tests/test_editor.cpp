@@ -81,10 +81,65 @@ void test_erode(Terrain3D *p_terrain) {
 	memdelete(editor);
 }
 
+// Color painted with a slope range stays inside of the range and fades at its limits
+void test_slope(Terrain3D *p_terrain) {
+	Terrain3DData *data = p_terrain->get_data();
+	auto up = [](const real_t p_degrees) { return Vector3(0.f, 1.f, 0.f).rotated(Vector3(1.f, 0.f, 0.f), Math::deg_to_rad(p_degrees)); };
+	const Vector2 range(20.f, 40.f);
+	EXPECT_NEAR(data->get_slope_weight(V3_ZERO, range, up(19.f)), 0.f, 1e-5);
+	EXPECT_NEAR(data->get_slope_weight(V3_ZERO, range, up(21.5f)), .5f, 1e-3);
+	EXPECT_NEAR(data->get_slope_weight(V3_ZERO, range, up(30.f)), 1.f, 1e-5);
+	EXPECT_NEAR(data->get_slope_weight(V3_ZERO, range, up(38.5f)), .5f, 1e-3);
+	EXPECT_NEAR(data->get_slope_weight(V3_ZERO, range, up(41.f)), 0.f, 1e-5);
+	EXPECT_NEAR(data->get_slope_weight(V3_ZERO, Vector2(0.f, 40.f), up(0.f)), 1.f, 1e-5);
+	EXPECT_NEAR(data->get_slope_weight(V3_ZERO, Vector2(50.f, 90.f), up(90.f)), 1.f, 1e-5);
+	EXPECT_NEAR(data->get_slope_weight(V3_ZERO, Vector2(0.f, 90.f), up(45.f)), 1.f, 1e-5);
+	EXPECT_NEAR(data->get_slope_weight(V3_ZERO, Vector2(30.f, 30.f), up(10.f)), 0.f, 1e-5);
+
+	// Flat on the left, 45 degrees on the right
+	Terrain3DEditor *editor = memnew(Terrain3DEditor);
+	editor->set_terrain(p_terrain);
+	fill_heights(p_terrain, [](const int p_x, const int p_z) { return real_t(MAX(0, p_x - 32)); });
+	Ref<Image> image = Image::create_empty(32, 32, false, Image::FORMAT_RF);
+	image->fill(Color(1.f, 0.f, 0.f, 1.f));
+	Dictionary brush;
+	brush["brush"] = Array::make(image, ImageTexture::create_from_image(image));
+	brush["size"] = 32.f;
+	brush["strength"] = 100.f;
+	brush["align_to_view"] = false;
+	brush["slope"] = Vector2(0.f, 30.f);
+	brush["color"] = Color(0.f, 0.f, 0.f, 1.f);
+	editor->set_brush_data(brush);
+	editor->set_tool(Terrain3DEditor::COLOR);
+	editor->set_operation(Terrain3DEditor::ADD);
+	const Vector3 position(32.f, 0.f, 32.f);
+	editor->start_operation(position);
+	editor->operate(position, 0.f);
+	{
+		Terrain3DTests::ExpectErrors expect; // Undo needs the editor plugin
+		editor->stop_operation();
+	}
+	EXPECT_NEAR(data->get_color(Vector3(26.f, 0.f, 32.f)).r, 0.f, .01f);
+	EXPECT_NEAR(data->get_color(Vector3(40.f, 0.f, 32.f)).r, 1.f, .01f);
+
+	// Read only mode ignores the tools
+	p_terrain->set_dev_mode(Terrain3D::READ_ONLY);
+	brush["color"] = Color(1.f, 1.f, 1.f, 1.f);
+	editor->set_brush_data(brush);
+	editor->start_operation(position);
+	editor->operate(position, 0.f);
+	EXPECT_FALSE(editor->is_operating());
+	EXPECT_NEAR(data->get_color(Vector3(26.f, 0.f, 32.f)).r, 0.f, .01f);
+	p_terrain->set_dev_mode(Terrain3D::NORMAL);
+
+	memdelete(editor);
+}
+
 } // namespace
 
 void test_editor(Terrain3D *p_terrain) {
 	Terrain3D *terrain = Terrain3DTests::create_test_terrain(p_terrain, SIZE);
 	test_erode(terrain);
+	test_slope(terrain);
 	Terrain3DTests::free_test_terrain(terrain);
 }

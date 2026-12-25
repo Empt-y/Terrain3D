@@ -811,28 +811,48 @@ real_t Terrain3DData::get_region_blend(const Vector2 &p_uv2) const {
 	return _get_region_blend(p_uv2, var_rb);
 }
 
+// Returns the terrain slope in degrees, using p_normal instead if provided, or NAN if there's no terrain
+real_t Terrain3DData::_get_slope(const Vector3 &p_global_position, const Vector3 &p_normal) const {
+	Vector3 slope_normal = p_normal;
+	if (!slope_normal.is_zero_approx()) {
+		slope_normal.normalize();
+	} else {
+		slope_normal = get_normal(p_global_position);
+		if (!slope_normal.is_finite()) {
+			return NAN;
+		}
+	}
+	return Math::rad_to_deg(slope_normal.angle_to(V3_UP));
+}
+
 bool Terrain3DData::is_in_slope(const Vector3 &p_global_position, const Vector2 &p_slope_range, const Vector3 &p_normal) const {
 	// If slope is full range, nothing to do here
 	const Vector2 slope_range = CLAMP(p_slope_range, V2_ZERO, V2(90.f));
 	if (slope_range.y - slope_range.x > 89.99f) {
 		return true;
 	}
+	const real_t slope = _get_slope(p_global_position, p_normal); // Comparisons with NAN are false
+	return slope_range.x <= slope && slope <= slope_range.y;
+}
 
-	// Use custom normal if provided
-	Vector3 slope_normal = p_normal;
-	if (!slope_normal.is_zero_approx()) {
-		slope_normal.normalize();
-	} else {
-		// Else, compute terrain normal
-		slope_normal = get_normal(p_global_position);
-		if (!slope_normal.is_finite()) {
-			return false;
-		}
+// Returns 0 outside of the slope range, rising to 1 over a few degrees inside of it. Limits of 0 and
+// 90 degrees aren't faded, as there is nothing beyond them.
+real_t Terrain3DData::get_slope_weight(const Vector3 &p_global_position, const Vector2 &p_slope_range, const Vector3 &p_normal) const {
+	const Vector2 slope_range = CLAMP(p_slope_range, V2_ZERO, V2(90.f));
+	if (slope_range.y - slope_range.x > 89.99f) {
+		return 1.f;
 	}
-
-	const real_t slope_angle = slope_normal.angle_to(V3_UP);
-	const real_t slope_angle_degrees = Math::rad_to_deg(slope_angle);
-	return (slope_range.x <= slope_angle_degrees) && (slope_angle_degrees <= slope_range.y);
+	const real_t slope = _get_slope(p_global_position, p_normal);
+	if (!(slope_range.x <= slope && slope <= slope_range.y)) {
+		return 0.f;
+	}
+	const real_t fade = MIN(SLOPE_FADE, (slope_range.y - slope_range.x) * .5f);
+	if (fade < CMP_EPSILON) {
+		return 1.f;
+	}
+	const real_t lower = slope_range.x > 0.f ? (slope - slope_range.x) / fade : 1.f;
+	const real_t upper = slope_range.y < 90.f ? (slope_range.y - slope) / fade : 1.f;
+	return CLAMP(MIN(lower, upper), 0.f, 1.f);
 }
 
 /**
@@ -1440,6 +1460,7 @@ void Terrain3DData::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_surface_height", "global_position"), &Terrain3DData::get_surface_height);
 	ClassDB::bind_method(D_METHOD("get_normal", "global_position"), &Terrain3DData::get_normal);
 	ClassDB::bind_method(D_METHOD("is_in_slope", "global_position", "slope_range", "normal"), &Terrain3DData::is_in_slope, DEFVAL(V3_ZERO));
+	ClassDB::bind_method(D_METHOD("get_slope_weight", "global_position", "slope_range", "normal"), &Terrain3DData::get_slope_weight, DEFVAL(V3_ZERO));
 
 	// Control Map
 	ClassDB::bind_method(D_METHOD("set_control", "global_position", "control"), &Terrain3DData::set_control);

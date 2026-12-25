@@ -353,6 +353,9 @@ void Terrain3DEditor::_operate_map(const Vector3 &p_global_position, const real_
 						if (texture_asset_ids.is_empty()) {
 							continue;
 						}
+						if (_operation != REPLACE) {
+							brush_alpha *= data->get_slope_weight(brush_global_position, slope_range);
+						}
 						const int texture_asset_id = texture_asset_ids[0];
 						switch (_operation) {
 							// Base Paint
@@ -528,6 +531,7 @@ void Terrain3DEditor::_operate_map(const Vector3 &p_global_position, const real_
 				if (!data->is_in_slope(brush_global_position, slope_range)) {
 					continue;
 				}
+				brush_alpha *= data->get_slope_weight(brush_global_position, slope_range);
 				switch (_tool) {
 					case COLOR:
 						switch (_operation) {

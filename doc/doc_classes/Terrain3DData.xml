@@ -328,6 +328,15 @@
 				Also see [method Terrain3D.get_raycast_result] and [method Terrain3D.get_intersection] for alternative functions.
 			</description>
 		</method>
+		<method name="get_slope_weight" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<param index="1" name="slope_range" type="Vector2" />
+			<param index="2" name="normal" type="Vector3" default="Vector3(0, 0, 0)" />
+			<description>
+				Returns 0 if the slope of the terrain is outside of the slope range, and up to 1 inside of it. It fades over the first few degrees within the range. If normal is provided it will use that instead of querying the terrain. See [method is_in_slope].
+			</description>
+		</method>
 		<method name="get_texture_id" qualifiers="const">
 			<return type="Vector3" />
 			<param index="0" name="global_position" type="Vector3" />

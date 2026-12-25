@@ -47,6 +47,9 @@ private:
 	AABB _edited_area;
 	Vector2 _master_height_range = V2_ZERO;
 
+	static constexpr real_t SLOPE_FADE = 3.f; // Degrees within the slope range over which painting fades
+	real_t _get_slope(const Vector3 &p_global_position, const Vector3 &p_normal) const;
+
 	/////////
 	// Terrain3DRegions house the maps, instances, and other data for each region.
 	// Regions are dual indexed:
@@ -177,6 +180,7 @@ public:
 	real_t get_region_blend(const Vector2 &p_uv2) const;
 	Vector3 get_normal(const Vector3 &p_global_position) const;
 	bool is_in_slope(const Vector3 &p_global_position, const Vector2 &p_slope_range, const Vector3 &p_normal = V3_ZERO) const;
+	real_t get_slope_weight(const Vector3 &p_global_position, const Vector2 &p_slope_range, const Vector3 &p_normal = V3_ZERO) const;
 
 	// Control Map
 	void set_control(const Vector3 &p_global_position, const uint32_t p_control);
