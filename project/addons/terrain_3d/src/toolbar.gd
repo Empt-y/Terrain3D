@@ -36,79 +36,95 @@ func _ready() -> void:
 	sub_tool_group.pressed.connect(_on_tool_selected)
 
 	add_tool_button({ "tool":Terrain3DEditor.REGION, 
-		"add_text":"Add Region (E)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_REGION_ADD,
+		"shortcut":"Add or Remove Region",
+		"add_text":"Add Region", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_REGION_ADD,
 		"sub_text":"Remove Region", "sub_op":Terrain3DEditor.SUBTRACT, "sub_icon":ICON_REGION_REMOVE })
 	
 	add_child(HSeparator.new())
 	
 	add_tool_button({ "tool":Terrain3DEditor.SCULPT, 
-		"add_text":"Raise (R)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_HEIGHT_ADD,
-		"sub_text":"Lower (R)", "sub_op":Terrain3DEditor.SUBTRACT, "sub_icon":ICON_HEIGHT_SUB })
+		"shortcut":"Sculpt Raise or Lower",
+		"add_text":"Raise", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_HEIGHT_ADD,
+		"sub_text":"Lower", "sub_op":Terrain3DEditor.SUBTRACT, "sub_icon":ICON_HEIGHT_SUB })
 
 	add_tool_button({ "tool":Terrain3DEditor.SCULPT,
-		"add_text":"Smooth (Shift)", "add_op":Terrain3DEditor.AVERAGE, "add_icon":ICON_HEIGHT_SMOOTH })
+		"shortcut":"Sculpt Smooth",
+		"add_text":"Smooth", "add_op":Terrain3DEditor.AVERAGE, "add_icon":ICON_HEIGHT_SMOOTH })
 
 	add_tool_button({ "tool":Terrain3DEditor.SCULPT,
 		"add_text":"Erode", "add_op":Terrain3DEditor.ERODE, "add_icon":ICON_HEIGHT_ERODE })
 
 	add_tool_button({ "tool":Terrain3DEditor.HEIGHT,
-		"add_text":"Height (H)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_HEIGHT_FLAT,
-		"sub_text":"Height (H)", "sub_op":Terrain3DEditor.SUBTRACT, "sub_icon":ICON_HEIGHT_FLAT })
+		"shortcut":"Sculpt Height",
+		"add_text":"Height", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_HEIGHT_FLAT,
+		"sub_text":"Height", "sub_op":Terrain3DEditor.SUBTRACT, "sub_icon":ICON_HEIGHT_FLAT })
 
 	add_tool_button({ "tool":Terrain3DEditor.SCULPT, 
-		"add_text":"Slope (S)", "add_op":Terrain3DEditor.GRADIENT, "add_icon":ICON_HEIGHT_SLOPE })
+		"shortcut":"Sculpt Slope",
+		"add_text":"Slope", "add_op":Terrain3DEditor.GRADIENT, "add_icon":ICON_HEIGHT_SLOPE })
 
 	add_child(HSeparator.new())
 
 	add_tool_button({ "tool":Terrain3DEditor.TEXTURE, 
-		"add_text":"Paint Texture (B)", "add_op":Terrain3DEditor.REPLACE, "add_icon":ICON_PAINT_TEXTURE })
+		"shortcut":"Paint Texture",
+		"add_text":"Paint Texture", "add_op":Terrain3DEditor.REPLACE, "add_icon":ICON_PAINT_TEXTURE })
 
 	add_tool_button({ "tool":Terrain3DEditor.TEXTURE, 
-		"add_text":"Spray Texture (V)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_SPRAY_TEXTURE })
+		"shortcut":"Spray Texture",
+		"add_text":"Spray Texture", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_SPRAY_TEXTURE })
 
 	add_tool_button({ "tool":Terrain3DEditor.AUTOSHADER,
-		"add_text":"Paint Autoshader (A)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_AUTOSHADER,
-		"sub_text":"Disable Autoshader (A)", "sub_op":Terrain3DEditor.SUBTRACT })
+		"shortcut":"Paint Autoshader",
+		"add_text":"Paint Autoshader", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_AUTOSHADER,
+		"sub_text":"Disable Autoshader", "sub_op":Terrain3DEditor.SUBTRACT })
 
 	add_child(HSeparator.new())
 
 	add_tool_button({ "tool":Terrain3DEditor.COLOR,
-		"add_text":"Paint Color (C)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_COLOR,
-		"sub_text":"Remove Color (C)", "sub_op":Terrain3DEditor.SUBTRACT })
+		"shortcut":"Paint Color",
+		"add_text":"Paint Color", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_COLOR,
+		"sub_text":"Remove Color", "sub_op":Terrain3DEditor.SUBTRACT })
 	
 	add_tool_button({ "tool":Terrain3DEditor.ROUGHNESS,
-		"add_text":"Paint Wetness (W)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_WETNESS,
-		"sub_text":"Remove Wetness (W)", "sub_op":Terrain3DEditor.SUBTRACT })
+		"shortcut":"Paint Wetness",
+		"add_text":"Paint Wetness", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_WETNESS,
+		"sub_text":"Remove Wetness", "sub_op":Terrain3DEditor.SUBTRACT })
 
 	add_child(HSeparator.new())
 
 	add_tool_button({ "tool":Terrain3DEditor.HOLES,
-		"add_text":"Add Holes (X)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_HOLES,
-		"sub_text":"Remove Holes (X)", "sub_op":Terrain3DEditor.SUBTRACT })
+		"shortcut":"Add Holes",
+		"add_text":"Add Holes", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_HOLES,
+		"sub_text":"Remove Holes", "sub_op":Terrain3DEditor.SUBTRACT })
 
 	add_tool_button({ "tool":Terrain3DEditor.NAVIGATION,
-		"add_text":"Paint Navigable Area (N)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_NAVIGATION,
-		"sub_text":"Remove Navigable Area (N)", "sub_op":Terrain3DEditor.SUBTRACT })
+		"shortcut":"Paint Navigable Area",
+		"add_text":"Paint Navigable Area", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_NAVIGATION,
+		"sub_text":"Remove Navigable Area", "sub_op":Terrain3DEditor.SUBTRACT })
 
 	add_tool_button({ "tool":Terrain3DEditor.INSTANCER,
-		"add_text":"Instance Meshes (I)", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_INSTANCER,
-		"sub_text":"Remove Meshes (I)", "sub_op":Terrain3DEditor.SUBTRACT })
+		"shortcut":"Instance Meshes",
+		"add_text":"Instance Meshes", "add_op":Terrain3DEditor.ADD, "add_icon":ICON_INSTANCER,
+		"sub_text":"Remove Meshes", "sub_op":Terrain3DEditor.SUBTRACT })
 
 	# Select first button
 	var buttons: Array[BaseButton] = add_tool_group.get_buttons()
 	buttons[0].set_pressed(true)
 	show_add_buttons(true)
+	update_tooltips()
+	plugin.editor_settings.settings_changed.connect(update_tooltips)
 
 
 func add_tool_button(p_params: Dictionary) -> void:
 	# Additive button
 	var button := Button.new()
-	var name_str: String = p_params.get("add_text", "blank").get_slice('(', 0).to_pascal_case()
+	var name_str: String = p_params.get("add_text", "blank").to_pascal_case()
 	button.set_name(name_str)
 	button.set_meta("Tool", p_params.get("tool", 0))
 	button.set_meta("Operation", p_params.get("add_op", 0))
 	button.set_meta("ID", add_tool_group.get_buttons().size() + 1)
-	button.set_tooltip_text(p_params.get("add_text", "blank"))
+	button.set_meta("Text", p_params.get("add_text", "blank"))
+	button.set_meta("Shortcut", p_params.get("shortcut", ""))
 	button.set_button_icon(load(p_params.get("add_icon")))
 	button.set_flat(true)
 	button.set_toggle_mode(true)
@@ -121,12 +137,13 @@ func add_tool_button(p_params: Dictionary) -> void:
 	var button2: Button
 	if p_params.has("sub_text"):
 		button2 = Button.new()
-		name_str = p_params.get("sub_text", "blank").get_slice('(', 0).to_pascal_case()
+		name_str = p_params.get("sub_text", "blank").to_pascal_case()
 		button2.set_name(name_str)
 		button2.set_meta("Tool", p_params.get("tool", 0))
 		button2.set_meta("Operation", p_params.get("sub_op", 0))
 		button2.set_meta("ID", button.get_meta("ID"))
-		button2.set_tooltip_text(p_params.get("sub_text", "blank"))
+		button2.set_meta("Text", p_params.get("sub_text", "blank"))
+		button2.set_meta("Shortcut", p_params.get("shortcut", ""))
 		button2.set_button_icon(load(p_params.get("sub_icon", p_params.get("add_icon"))))
 		button2.set_flat(true)
 		button2.set_toggle_mode(true)
@@ -147,6 +164,14 @@ func show_add_buttons(p_enable: bool) -> void:
 		button.visible = p_enable
 	for button in sub_tool_group.get_buttons():
 		button.visible = !p_enable
+
+
+func update_tooltips() -> void:
+	for button in add_tool_group.get_buttons() + sub_tool_group.get_buttons():
+		var text: String = button.get_meta("Text")
+		var shortcut: String = button.get_meta("Shortcut")
+		var key: String = plugin.get_shortcut_text(shortcut) if shortcut else ""
+		button.set_tooltip_text("%s (%s)" % [ text, key ] if key else text)
 
 
 func _on_tool_selected(p_button: BaseButton) -> void:

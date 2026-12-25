@@ -171,11 +171,7 @@ func _on_entry_clicked(p_entry_idx: int) -> void:
 				var upper_bound: int = maxi(_anchor_entry_idx, p_entry_idx) + 1
 				entry_arr = range(lower_bound, upper_bound)
 		# Editor responds to modifier_ctrl so we must register touchscreen Invert
-		var modifier_ctrl: bool = false 
-		if plugin._use_meta:
-			modifier_ctrl = Input.is_key_pressed(KEY_META) || plugin.ui.inverted_input
-		else:
-			modifier_ctrl = Input.is_key_pressed(KEY_CTRL) || plugin.ui.inverted_input
+		var modifier_ctrl: bool = plugin.is_shortcut_pressed("Invert Tool") or plugin.ui.inverted_input
 		add_entry_to_selection(entry_arr, !modifier_ctrl)
 
 

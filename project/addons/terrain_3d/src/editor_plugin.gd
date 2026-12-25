@@ -10,6 +10,8 @@ const ExportPlugin: Script = preload("res://addons/terrain_3d/src/export_plugin.
 const ASSET_DOCK: String = "res://addons/terrain_3d/src/asset_dock.tscn"
 const StreamingDock: Script = preload("res://addons/terrain_3d/src/streaming_dock.gd")
 const StreamingHistoryPanel: Script = preload("res://addons/terrain_3d/src/streaming_history_panel.gd")
+const SHORTCUT_MODIFIERS: Array[String] = [ "Invert Tool", "Sculpt Smooth", "Alternate Mode" ]
+const OLD_ALT_KEY_SETTING: String = "terrain3d/config/alt_key_bind"
 
 # Editor Plugin
 var debug: int = 0 # Set in _edit()
@@ -39,14 +41,42 @@ var modifier_shift: bool
 var _last_modifiers: int = 0
 var _input_mode: int = 0 # -1: camera move, 0: none, 1: operating
 var rmb_release_time: int = 0
-var _use_meta: bool = false
+# Default keys. Customize in Editor Settings / Shortcuts / Terrain 3D
+var shortcut_defaults: Dictionary[String, Array] = {
+	"Invert Tool": [KEY_CTRL],
+	"Sculpt Smooth": [KEY_SHIFT],
+	"Alternate Mode": [KEY_ALT],
+	"Decrease Tool Size": [KEY_BRACKETLEFT],
+	"Increase Tool Size": [KEY_BRACKETRIGHT],
+	"Decrease Tool Strength": [KEY_MINUS],
+	"Increase Tool Strength": [KEY_EQUAL],
+	"Toggle Region Grid": [KEY_1, KEY_KP_1],
+	"Toggle Region Labels": [KEY_2, KEY_KP_2],
+	"Toggle Contour Lines": [KEY_3, KEY_KP_3],
+	"Toggle Slope Overlay": [KEY_4, KEY_KP_4],
+	"Toggle Vertex Grid": [KEY_5, KEY_KP_5],
+	"Add or Remove Region": [KEY_E],
+	"Sculpt Raise or Lower": [KEY_R],
+	"Sculpt Height": [KEY_H],
+	"Sculpt Slope": [KEY_S],
+	"Paint Color": [KEY_C],
+	"Paint Navigable Area": [KEY_N],
+	"Instance Meshes": [KEY_I],
+	"Add Holes": [KEY_X],
+	"Paint Wetness": [KEY_W],
+	"Paint Texture": [KEY_B],
+	"Spray Texture": [KEY_V],
+	"Paint Autoshader": [KEY_A],
+	"Inverse Slope Range": [KEY_T],
+}
+var shortcuts: Dictionary[String, Shortcut] # Shared with the editor settings, so always current
 
 
 func _init() -> void:
 	if debug:
 		print("Terrain3DEditorPlugin: _init")
-	if OS.get_name() == "macOS":
-		_use_meta = true
+	if OS.has_feature("macos"):
+		shortcut_defaults["Invert Tool"] = [KEY_META]
 	
 	# Get the Godot Editor window. Structure is root:Window/EditorNode/Base Control
 	godot_editor_window = EditorInterface.get_base_control().get_parent().get_parent()
@@ -163,6 +193,7 @@ func _edit(p_object: Object) -> void:
 		editor.set_terrain(terrain)
 		terrain.set_meta("_edit_lock_", true)
 		ui.set_visible(true)
+		ui.toolbar.update_tooltips()
 
 		# Get alerted when a new asset list is loaded
 		if not terrain.assets_changed.is_connected(asset_dock.update_assets):
@@ -334,27 +365,16 @@ func _read_input(p_event: InputEvent = null) -> AfterGUIInput:
 		return AFTER_GUI_INPUT_PASS
 
 	## Determine modifiers pressed
-	modifier_shift = Input.is_key_pressed(KEY_SHIFT)
-	
-	# Editor responds to modifier_ctrl so we must register touchscreen Invert 
-	if _use_meta:
-		modifier_ctrl = Input.is_key_pressed(KEY_META) || ui.inverted_input
-	else:
-		modifier_ctrl = Input.is_key_pressed(KEY_CTRL) || ui.inverted_input
-	
-	# Keybind enum: Alt,Space,Meta,Capslock
-	var alt_key: int
-	match get_setting("terrain3d/config/alt_key_bind", 0):
-		3: alt_key = KEY_CAPSLOCK
-		2: alt_key = KEY_META
-		1: alt_key = KEY_SPACE
-		0, _: alt_key = KEY_ALT
-	modifier_alt = Input.is_key_pressed(alt_key)
+	modifier_shift = is_shortcut_pressed("Sculpt Smooth")
+	# Editor responds to modifier_ctrl so we must register touchscreen Invert
+	modifier_ctrl = is_shortcut_pressed("Invert Tool") or ui.inverted_input
+	modifier_alt = is_shortcut_pressed("Alternate Mode")
 	var current_mods: int = int(modifier_shift) | int(modifier_ctrl) << 1 | int(modifier_alt) << 2
 
 	## Process Hotkeys
+	# Holding a tool modifier disables hotkeys, except those that include Shift, Ctrl, Alt, or Meta
 	if p_event is InputEventKey and \
-			current_mods == 0 and \
+			(current_mods == 0 or p_event.get_modifiers_mask() != 0) and \
 			p_event.is_pressed() and \
 			consume_hotkey(p_event):
 		# Hotkey found, consume event, and stop input processing
@@ -377,17 +397,17 @@ func _read_input(p_event: InputEvent = null) -> AfterGUIInput:
 # Returns true if hotkey matches and operation triggered
 func consume_hotkey(p_event: InputEventKey) -> bool:
 	# Handle repeatable keys
-	match p_event.keycode:
-		KEY_BRACKETLEFT:
+	match get_hotkey(p_event):
+		"Decrease Tool Size":
 			ui.tool_settings.set_setting("size", ui.tool_settings.get_setting("size") - 1)
 			return true
-		KEY_BRACKETRIGHT:
+		"Increase Tool Size":
 			ui.tool_settings.set_setting("size", ui.tool_settings.get_setting("size") + 1)
 			return true
-		KEY_MINUS:
+		"Decrease Tool Strength":
 			ui.tool_settings.set_setting("strength", ui.tool_settings.get_setting("strength") - 1)
 			return true
-		KEY_EQUAL:
+		"Increase Tool Strength":
 			ui.tool_settings.set_setting("strength", ui.tool_settings.get_setting("strength") + 1)
 			return true
 		
@@ -395,46 +415,80 @@ func consume_hotkey(p_event: InputEventKey) -> bool:
 		return false
 		
 	# Handle non-repeatable keys
-	match p_event.keycode:
-		KEY_1, KEY_KP_1:
+	match get_hotkey(p_event):
+		"Toggle Region Grid":
 			terrain.set_show_region_grid(!terrain.get_show_region_grid())
-		KEY_2, KEY_KP_2:
+		"Toggle Region Labels":
 			terrain.label_distance = 4096.0 if is_zero_approx(terrain.label_distance) else 0.0 
-		KEY_3, KEY_KP_3:
+		"Toggle Contour Lines":
 			terrain.material.set_show_contours(!terrain.get_show_contours())
-		KEY_4, KEY_KP_4:
+		"Toggle Slope Overlay":
 			terrain.set_show_slope(!terrain.get_show_slope())
-		KEY_5, KEY_KP_5:
+		"Toggle Vertex Grid":
 			terrain.set_show_vertex_grid(!terrain.get_show_vertex_grid())
-		KEY_E:
+		"Add or Remove Region":
 			ui.toolbar.get_button("AddRegion").set_pressed(true)
-		KEY_R:
+		"Sculpt Raise or Lower":
 			ui.toolbar.get_button("Raise").set_pressed(true)
-		KEY_H:
+		"Sculpt Height":
 			ui.toolbar.get_button("Height").set_pressed(true)
-		KEY_S:
+		"Sculpt Slope":
 			ui.toolbar.get_button("Slope").set_pressed(true)
-		KEY_C:
+		"Paint Color":
 			ui.toolbar.get_button("PaintColor").set_pressed(true)
-		KEY_N:
+		"Paint Navigable Area":
 			ui.toolbar.get_button("PaintNavigableArea").set_pressed(true)
-		KEY_I:
+		"Instance Meshes":
 			ui.toolbar.get_button("InstanceMeshes").set_pressed(true)
-		KEY_X:
+		"Add Holes":
 			ui.toolbar.get_button("AddHoles").set_pressed(true)
-		KEY_W:
+		"Paint Wetness":
 			ui.toolbar.get_button("PaintWetness").set_pressed(true)
-		KEY_B:
+		"Paint Texture":
 			ui.toolbar.get_button("PaintTexture").set_pressed(true)
-		KEY_V:
+		"Spray Texture":
 			ui.toolbar.get_button("SprayTexture").set_pressed(true)
-		KEY_A:
+		"Paint Autoshader":
 			ui.toolbar.get_button("PaintAutoshader").set_pressed(true)
-		KEY_T:
+		"Inverse Slope Range":
 			ui.tool_settings.inverse_slope_range()
 		_:
 			return false
 	return true
+
+
+# Returns the name of the shortcut that matches the key, excluding held modifiers, or an empty string
+func get_hotkey(p_event: InputEventKey) -> String:
+	for shortcut_name: String in shortcuts:
+		if shortcut_name not in SHORTCUT_MODIFIERS and shortcuts[shortcut_name].matches_event(p_event):
+			return shortcut_name
+	return ""
+
+
+# Returns true while a key of the shortcut is held. Unlike events, this can't miss a key released
+# while another window has focus.
+func is_shortcut_pressed(p_name: String) -> bool:
+	for event: InputEvent in shortcuts[p_name].events:
+		var key := event as InputEventKey
+		if not key:
+			continue
+		if key.keycode != KEY_NONE:
+			if Input.is_key_pressed(key.keycode):
+				return true
+		elif key.physical_keycode != KEY_NONE:
+			if Input.is_physical_key_pressed(key.physical_keycode):
+				return true
+		elif key.key_label != KEY_NONE and Input.is_key_label_pressed(key.key_label):
+			return true
+	return false
+
+
+# Returns the first key of the shortcut for display, or an empty string if it has none
+func get_shortcut_text(p_name: String) -> String:
+	for event: InputEvent in shortcuts[p_name].events:
+		if event:
+			return event.as_text().trim_suffix(" - Physical")
+	return ""
 
 
 func _on_scene_changed(scene_root: Node) -> void:
@@ -494,16 +548,34 @@ func select_terrain() -> void:
 
 func setup_editor_settings() -> void:
 	editor_settings = EditorInterface.get_editor_settings()
-	if not editor_settings.has_setting("terrain3d/config/alt_key_bind"):
-		editor_settings.set("terrain3d/config/alt_key_bind", 0)
-	var property_info = {
-		"name": "terrain3d/config/alt_key_bind",
-		"type": TYPE_INT,
-		"hint": PROPERTY_HINT_ENUM,
-		"hint_string": "Alt,Space,Meta,Capslock"
-	}
-	editor_settings.add_property_info(property_info)
 	
+	for shortcut_name: String in shortcut_defaults:
+		var path: String = "terrain_3d/" + shortcut_name
+		var default_events: Array = shortcut_defaults[shortcut_name].map(_make_key_event)
+		# Customized shortcuts are loaded by the editor, but only listed once added
+		var shortcut: Shortcut
+		if editor_settings.has_shortcut(path):
+			shortcut = editor_settings.get_shortcut(path)
+		else:
+			shortcut = Shortcut.new()
+			shortcut.events = default_events.duplicate()
+		shortcut.set_meta("original", default_events) # Used by the editor to revert, and save only changes
+		editor_settings.add_shortcut(path, shortcut)
+		shortcuts[shortcut_name] = shortcut
+	
+	# Convert the setting used before shortcuts were customizable. Enum: Alt,Space,Meta,Capslock
+	if editor_settings.has_setting(OLD_ALT_KEY_SETTING):
+		var alt_key: int = clampi(editor_settings.get_setting(OLD_ALT_KEY_SETTING), 0, 3)
+		if alt_key > 0:
+			shortcuts["Alternate Mode"].events = [ _make_key_event([KEY_ALT, KEY_SPACE, KEY_META, KEY_CAPSLOCK][alt_key]) ]
+		editor_settings.erase(OLD_ALT_KEY_SETTING)
+
+
+func _make_key_event(p_keycode: Key) -> InputEventKey:
+	var event := InputEventKey.new()
+	event.keycode = p_keycode
+	return event
+
 
 func set_setting(p_str: String, p_value: Variant) -> void:
 	editor_settings.set_setting(p_str, p_value)
