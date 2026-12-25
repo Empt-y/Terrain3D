@@ -3,6 +3,8 @@
 #ifndef TERRAIN3D_TESTS_H
 #define TERRAIN3D_TESTS_H
 
+#include <type_traits>
+
 #include "godot_compat.h"
 
 // Terrain3D test suite
@@ -38,12 +40,16 @@ inline void fail(const String &p_message, const char *p_file, const int p_line) 
 	UtilityFunctions::print("FAILED: ", p_message, " (", p_file, ":", p_line, ")");
 }
 
-// Converts values for printing, including types Variant can't hold directly
+// Converts values for printing, including types Variant can't hold directly. Which integers it can
+// hold depends on the platform, eg. size_t is ambiguous on macOS
 template <typename T>
-Variant to_variant(const T &p_value) { return Variant(p_value); }
-inline Variant to_variant(const uint8_t p_value) { return Variant(int64_t(p_value)); }
-inline Variant to_variant(const uint16_t p_value) { return Variant(int64_t(p_value)); }
-inline Variant to_variant(const uint32_t p_value) { return Variant(int64_t(p_value)); }
+Variant to_variant(const T &p_value) {
+	if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+		return Variant(int64_t(p_value));
+	} else {
+		return Variant(p_value);
+	}
+}
 inline Variant to_variant(const char *p_value) { return Variant(String(p_value)); }
 
 // Silences Godot errors while it exists, for tests that check bad input is rejected. Create it in a
