@@ -22,6 +22,7 @@ const TestSuite SUITES[] = {
 	{ "properties", test_properties },
 	{ "editor", test_editor },
 	{ "origin", test_origin },
+	{ "navigation", test_navigation },
 };
 
 } // namespace

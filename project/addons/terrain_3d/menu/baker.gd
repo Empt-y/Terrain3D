@@ -195,14 +195,26 @@ func _bake_nav_region_nav_mesh(p_nav_region: NavigationRegion3D) -> void:
 	var nav_mesh: NavigationMesh = p_nav_region.navigation_mesh
 	assert(nav_mesh != null)
 	
+	# Parsing includes terrains according to their navigation_bake_mode. Disable that while parsing, as they
+	# are added below with the bounds transformed by the region, and would otherwise be baked twice.
+	var terrains: Array[Terrain3D] = find_nav_region_terrains(p_nav_region)
+	var bake_modes: Array[int] = []
+	for terrain in terrains:
+		bake_modes.push_back(terrain.navigation_bake_mode)
+		terrain.navigation_bake_mode = Terrain3D.NAVIGATION_NONE
 	var source_geometry_data := NavigationMeshSourceGeometryData3D.new()
 	NavigationServer3D.parse_source_geometry_data(nav_mesh, source_geometry_data, p_nav_region)
+	for i in terrains.size():
+		terrains[i].navigation_bake_mode = bake_modes[i]
 	
-	for terrain in find_nav_region_terrains(p_nav_region):
+	for terrain in terrains:
+		if terrain.navigation_bake_mode == Terrain3D.NAVIGATION_NONE:
+			continue
 		var aabb: AABB = nav_mesh.filter_baking_aabb
 		aabb.position += nav_mesh.filter_baking_aabb_offset
 		aabb = p_nav_region.global_transform * aabb
-		var faces: PackedVector3Array = terrain.generate_nav_mesh_source_geometry(aabb)
+		var faces: PackedVector3Array = terrain.generate_nav_mesh_source_geometry(aabb,
+				terrain.navigation_bake_mode != Terrain3D.NAVIGATION_FULL)
 		if not faces.is_empty():
 			source_geometry_data.add_faces(faces, Transform3D.IDENTITY)
 	

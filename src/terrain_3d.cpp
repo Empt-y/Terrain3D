@@ -1201,13 +1201,12 @@ void Terrain3D::navmesh_parse_init() {
 }
 
 void Terrain3D::navmesh_parse_source_geometry(Ref<NavigationMesh> p_navigation_mesh, Ref<NavigationMeshSourceGeometryData3D> p_source_geometry_data, Node *p_node) {
-	Terrain3D *terrain3d = Object::cast_to<Terrain3D>(p_node);
-
-	if (terrain3d == nullptr) {
-		// This callback will be called for every single node that gets parsed by the navmesh baking process.
-		// So only handle anything if it is actually a node from this module / extension, else do nothing.
+	// This is called for every node parsed by the navmesh baking process. Each Terrain3D registers its own
+	// parser, so handle only this one, or geometry would be added once per terrain in the scene.
+	if (p_node != this || _navigation_bake_mode == NAVIGATION_NONE) {
 		return;
 	}
+	const Terrain3D *terrain3d = this;
 
 	// For legacy reason the NavigationMesh is the parse settings. Do NOT add or modify anything, read-only.
 	// Look at the more important parse settings what user intend to parse for navmesh baking.
@@ -1229,7 +1228,7 @@ void Terrain3D::navmesh_parse_source_geometry(Ref<NavigationMesh> p_navigation_m
 
 	PackedVector3Array source_geometry;
 
-	switch (_navigagion_bake_mode) {
+	switch (_navigation_bake_mode) {
 		case NavigationBakeMode::NAVIGATION_PAINTED: {
 			source_geometry = terrain3d->generate_nav_mesh_source_geometry(baking_bounds, true);
 			break;
@@ -1476,6 +1475,10 @@ void Terrain3D::_notification(const int p_what) {
 			_destroy_ocean_mesher(true);
 			_destroy_instancer();
 			_destroy_collision(true);
+			if (_navmesh_source_geometry_parser.is_valid()) {
+				NavigationServer3D::get_singleton()->free_rid(_navmesh_source_geometry_parser);
+				_navmesh_source_geometry_parser = RID();
+			}
 			_assets.unref();
 			_material.unref();
 			memdelete_safely(_data);

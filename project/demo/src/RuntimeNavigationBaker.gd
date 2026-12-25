@@ -79,7 +79,14 @@ func set_template(p_value: NavigationMesh) -> void:
 
 func parse_scene() -> void:
 	_scene_geometry = NavigationMeshSourceGeometryData3D.new()
+	# The terrain is added in _task_bake(), only around the baked area. Don't also include all of it here.
+	var bake_mode: int = Terrain3D.NAVIGATION_NONE
+	if terrain:
+		bake_mode = terrain.navigation_bake_mode
+		terrain.navigation_bake_mode = Terrain3D.NAVIGATION_NONE
 	NavigationServer3D.parse_source_geometry_data(template, _scene_geometry, self)
+	if terrain:
+		terrain.navigation_bake_mode = bake_mode
 
 
 func _update_map_cell_size() -> void:

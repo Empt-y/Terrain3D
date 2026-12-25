@@ -108,7 +108,7 @@ private:
 	bool _free_editor_textures = true;
 
 	// Navigation
-	NavigationBakeMode _navigagion_bake_mode = NavigationBakeMode::NAVIGATION_PAINTED;
+	NavigationBakeMode _navigation_bake_mode = NavigationBakeMode::NAVIGATION_PAINTED;
 	Callable _navmesh_source_geometry_parsing_callback;
 	RID _navmesh_source_geometry_parser;
 
@@ -295,8 +295,8 @@ public:
 	void navmesh_parse_source_geometry(Ref<NavigationMesh> p_navigation_mesh, Ref<NavigationMeshSourceGeometryData3D> p_source_geometry_data, Node *p_node);
 	PackedVector3Array generate_nav_mesh_source_geometry(const AABB &p_global_aabb, const bool p_require_nav = true) const;
 
-	void set_navigation_bake_mode(const NavigationBakeMode p_mode) { _navigagion_bake_mode = p_mode; }
-	NavigationBakeMode get_navigation_bake_mode() const { return _navigagion_bake_mode; }
+	void set_navigation_bake_mode(const NavigationBakeMode p_mode) { _navigation_bake_mode = p_mode; }
+	NavigationBakeMode get_navigation_bake_mode() const { return _navigation_bake_mode; }
 
 	// Utility
 	Vector3 get_intersection(const Vector3 &p_src_pos, const Vector3 &p_direction, const bool p_gpu_mode = false);

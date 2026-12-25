@@ -238,6 +238,9 @@
 			Disabled - prevents the instancer from creating any MultiMeshInstance3Ds.
 			Alias for [member Terrain3DInstancer.mode].
 		</member>
+		<member name="navigation_bake_mode" type="int" setter="set_navigation_bake_mode" getter="get_navigation_bake_mode" enum="Terrain3D.NavigationBakeMode" default="1">
+			Which parts of the terrain are included when Godot parses the scene to bake a [NavigationMesh].
+		</member>
 		<member name="keep_uncompressed_color" type="bool" setter="set_keep_uncompressed_color" getter="get_keep_uncompressed_color" default="true">
 			This prevents the uncompressed color map from being freed from RAM at runtime. This is only applicable when [member color_compress_mode] is enabled. Compressed color maps cannot be read or written to with set_pixel() or get_pixel(), so you must enable this option if you wish to read or write color or wetness pixels on the uncompressed map.
 			Maps cannot be compressed at runtime, so if you are running with a compressed map and wish to make changes you'll have to have had this option enabled at game start, write to the uncompressed map, run [method Terrain3DRegion.clear_compressed_color_map], and run [method Terrain3DData.update_maps] to change from using the compressed map to the uncompressed map in VRAM.
@@ -467,6 +470,15 @@
 		</constant>
 		<constant name="SIZE_2048" value="2048" enum="RegionSize">
 			The region size is 2048 x 2048 meters, vertices, and pixels on Image maps.
+		</constant>
+		<constant name="NAVIGATION_NONE" value="0" enum="NavigationBakeMode">
+			Don't include the terrain.
+		</constant>
+		<constant name="NAVIGATION_PAINTED" value="1" enum="NavigationBakeMode">
+			Include only areas painted as navigable.
+		</constant>
+		<constant name="NAVIGATION_FULL" value="2" enum="NavigationBakeMode">
+			Include all of the terrain, except holes.
 		</constant>
 		<constant name="COMPRESS_NONE" value="5" enum="CompressMode">
 			Corresponds to Godot's [code skip-lint]Image.CompressMode.COMPRESS_MAX[/code]
