@@ -18,6 +18,7 @@ The following mouse and keyboard shortcuts or hotkeys are available. They can be
 * <kbd>Ctrl + LMB</kbd> - **Inverse** the current tool. Use <kbd>Cmd</kbd> on macOS.
 * <kbd>Shift + LMB</kbd> - **Smooth** height, texture blend, color, wetness.
 * <kbd>Alt + LMB</kbd> - **Alternate mode**, where applicable.
+* <kbd>Alt + RMB</kbd> - **Adjust the brush**. Move the mouse left or right to change the size, and up or down to change the strength. Not available with Maya navigation, which zooms with these.
 * <kbd>T</kbd> - **Invert the slope filter** on the tool settings bar.
 * <kbd>Ctrl + Z</kbd> - **Undo**. View the entries in the Godot `History` panel.
 * <kbd>Ctrl + Shift + Z</kbd> - **Redo**

@@ -11,7 +11,15 @@ const ASSET_DOCK: String = "res://addons/terrain_3d/src/asset_dock.tscn"
 const StreamingDock: Script = preload("res://addons/terrain_3d/src/streaming_dock.gd")
 const StreamingHistoryPanel: Script = preload("res://addons/terrain_3d/src/streaming_history_panel.gd")
 const SHORTCUT_MODIFIERS: Array[String] = [ "Invert Tool", "Sculpt Smooth", "Alternate Mode" ]
+const BRUSH_ADJUST_DEADZONE: float = 8.0
+const BRUSH_ADJUST_AXIS_BIAS: float = 1.5
 const OLD_ALT_KEY_SETTING: String = "terrain3d/config/alt_key_bind"
+
+enum BrushAdjustAxis {
+	NONE,
+	HORIZONTAL,
+	VERTICAL,
+}
 
 # Editor Plugin
 var debug: int = 0 # Set in _edit()
@@ -70,6 +78,14 @@ var shortcut_defaults: Dictionary[String, Array] = {
 	"Inverse Slope Range": [KEY_T],
 }
 var shortcuts: Dictionary[String, Shortcut] # Shared with the editor settings, so always current
+
+# Mouse brush adjustments
+var _brush_adjusting: bool = false
+var _brush_adjust_axis: BrushAdjustAxis = BrushAdjustAxis.NONE
+var _brush_adjust_start_mouse: Vector2
+var _brush_adjust_start_global_position: Vector3
+var _brush_adjust_start_size: float
+var _brush_adjust_start_strength: float
 
 
 func _init() -> void:
@@ -222,6 +238,8 @@ func _make_visible(p_visible: bool, p_redraw: bool = false) -> void:
 
 
 func _clear() -> void:
+	if _brush_adjusting:
+		_stop_brush_adjust()
 	if is_terrain_valid():
 		editor.set_tool(Terrain3DEditor.TOOL_MAX)
 		editor.set_operation(Terrain3DEditor.OP_MAX)
@@ -335,6 +353,16 @@ func _forward_3d_gui_input(p_viewport_camera: Camera3D, p_event: InputEvent) -> 
 
 
 func _read_input(p_event: InputEvent = null) -> AfterGUIInput:
+	## Determine modifiers pressed
+	modifier_shift = is_shortcut_pressed("Sculpt Smooth")
+	# Editor responds to modifier_ctrl so we must register touchscreen Invert
+	modifier_ctrl = is_shortcut_pressed("Invert Tool") or ui.inverted_input
+	modifier_alt = is_shortcut_pressed("Alternate Mode")
+
+	## Adjust the brush with the mouse. Without an event, stop if the keys were released elsewhere
+	if _handle_brush_adjust_input(p_event):
+		return AFTER_GUI_INPUT_STOP
+
 	## Determine if user is moving camera or applying
 	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or \
 		p_event is InputEventMouseButton and p_event.is_released() and \
@@ -364,11 +392,6 @@ func _read_input(p_event: InputEvent = null) -> AfterGUIInput:
 		# Camera is moving, skip input
 		return AFTER_GUI_INPUT_PASS
 
-	## Determine modifiers pressed
-	modifier_shift = is_shortcut_pressed("Sculpt Smooth")
-	# Editor responds to modifier_ctrl so we must register touchscreen Invert
-	modifier_ctrl = is_shortcut_pressed("Invert Tool") or ui.inverted_input
-	modifier_alt = is_shortcut_pressed("Alternate Mode")
 	var current_mods: int = int(modifier_shift) | int(modifier_ctrl) << 1 | int(modifier_alt) << 2
 
 	## Process Hotkeys
@@ -489,6 +512,82 @@ func get_shortcut_text(p_name: String) -> String:
 		if event:
 			return event.as_text().trim_suffix(" - Physical")
 	return ""
+
+
+func _handle_brush_adjust_input(p_event: InputEvent) -> bool:
+	if _brush_adjusting and (not modifier_alt or not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)):
+		_stop_brush_adjust()
+		return true
+
+	if p_event is InputEventMouseButton and p_event.button_index == MOUSE_BUTTON_RIGHT:
+		if p_event.is_pressed() and modifier_alt and _can_adjust_brush():
+			_start_brush_adjust(get_tree().root.get_mouse_position())
+			return true
+
+	if p_event is InputEventMouseMotion and _brush_adjusting:
+		_update_brush_adjust(get_tree().root.get_mouse_position())
+		return true
+
+	return _brush_adjusting
+
+
+func _can_adjust_brush() -> bool:
+	if editor.is_operating() or editor.get_tool() == Terrain3DEditor.REGION:
+		return false
+	# Alt + RMB zooms the camera with Maya navigation
+	return get_setting("editors/3d/navigation/navigation_scheme", 0) != 1 or not Input.is_key_pressed(KEY_ALT)
+
+
+func _start_brush_adjust(p_mouse_position: Vector2) -> void:
+	_brush_adjusting = true
+	_brush_adjust_axis = BrushAdjustAxis.NONE
+	_input_mode = 0
+	rmb_release_time = 0
+	_brush_adjust_start_mouse = p_mouse_position
+	_brush_adjust_start_global_position = mouse_global_position
+	_brush_adjust_start_size = ui.tool_settings.get_setting("size")
+	_brush_adjust_start_strength = ui.tool_settings.get_setting("strength")
+	Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
+
+
+func _stop_brush_adjust() -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	Input.warp_mouse(_brush_adjust_start_mouse)
+	set_deferred("_brush_adjusting", false)
+
+
+func _update_brush_adjust(p_mouse_position: Vector2) -> void:
+	var delta: Vector2 = p_mouse_position - _brush_adjust_start_mouse
+	var abs_delta: Vector2 = delta.abs()
+
+	if _brush_adjust_axis == BrushAdjustAxis.NONE:
+		if max(abs_delta.x, abs_delta.y) < BRUSH_ADJUST_DEADZONE:
+			return
+
+		if abs_delta.x > abs_delta.y * BRUSH_ADJUST_AXIS_BIAS:
+			_brush_adjust_axis = BrushAdjustAxis.HORIZONTAL
+		elif abs_delta.y > abs_delta.x * BRUSH_ADJUST_AXIS_BIAS:
+			_brush_adjust_axis = BrushAdjustAxis.VERTICAL
+		else:
+			return
+
+	match _brush_adjust_axis:
+		BrushAdjustAxis.HORIZONTAL:
+			ui.tool_settings.set_setting("size", _brush_adjust_start_size + delta.x * 0.25)
+		BrushAdjustAxis.VERTICAL:
+			ui.tool_settings.set_setting("strength", _brush_adjust_start_strength - delta.y * 0.25)
+
+	ui.update_decal()
+
+
+func is_brush_adjusting() -> bool:
+	return _brush_adjusting
+
+
+func get_decal_global_position() -> Vector3:
+	if _brush_adjusting:
+		return _brush_adjust_start_global_position
+	return mouse_global_position
 
 
 func _on_scene_changed(scene_root: Node) -> void:
