@@ -22,6 +22,7 @@ var box: BoxContainer
 var buttons: BoxContainer
 var textures_btn: Button
 var meshes_btn: Button
+var import_pairs_btn: Button
 var asset_container: ScrollContainer
 var confirm_dialog: ConfirmationDialog
 var _confirmed: bool = false
@@ -105,6 +106,13 @@ func initialize(p_plugin: EditorPlugin) -> void:
 
 	meshes_btn.add_theme_font_size_override("font_size", int(16. * EditorInterface.get_editor_scale()))
 	textures_btn.add_theme_font_size_override("font_size", int(16. * EditorInterface.get_editor_scale()))
+
+	import_pairs_btn = Button.new()
+	import_pairs_btn.name = "ImportPairsBtn"
+	import_pairs_btn.text = "Import Pairs..."
+	import_pairs_btn.tooltip_text = "Add multiple textures, each with an albedo and a normal map"
+	import_pairs_btn.pressed.connect(_on_import_pairs_pressed)
+	buttons.add_child(import_pairs_btn, true)
 
 	search_box.text_changed.connect(_on_search_text_changed)
 	search_button.pressed.connect(_on_search_button_pressed)
@@ -276,6 +284,16 @@ func _on_meshes_pressed() -> void:
 	plugin.ui.toolbar.change_tool("InstanceMeshes")
 
 	
+func _on_import_pairs_pressed() -> void:
+	if plugin.debug:
+		print("Terrain3DAssetDock: _on_import_pairs_pressed")
+	plugin.select_terrain()
+	var dialog := Terrain3DTexturePairImportDialog.new()
+	dialog.plugin = plugin
+	add_child(dialog)
+	dialog.popup_centered()
+
+
 func set_dock_mode(tool: Terrain3DEditor.Tool) -> void:
 	var mesh_mode: bool = tool == Terrain3DEditor.Tool.INSTANCER
 	if not mesh_mode and tool != Terrain3DEditor.Tool.TEXTURE:
@@ -289,6 +307,7 @@ func set_dock_mode(tool: Terrain3DEditor.Tool) -> void:
 	texture_list.visible = !mesh_mode
 	meshes_btn.set_pressed_no_signal(mesh_mode)
 	textures_btn.set_pressed_no_signal(!mesh_mode)
+	import_pairs_btn.visible = !mesh_mode
 	current_list.update_asset_list()
 	if plugin.is_terrain_valid():
 		EditorInterface.edit_node(plugin.terrain)

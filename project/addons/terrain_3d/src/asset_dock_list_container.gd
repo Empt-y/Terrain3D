@@ -130,6 +130,7 @@ func add_list_entry(p_resource: Resource = null) -> void:
 	entry.clicked.connect(_on_entry_clicked.bind(_entries.size()))
 	entry.edit_clicked.connect(_on_edit_clicked)
 	entry.changed.connect(_on_resource_changed.bind(res_id))
+	entry.dropped_multiple.connect(add_assets)
 	entry.clear_clicked.connect(_on_clear_clicked)
 	entry.highlight_clicked.connect(_on_highlight_clicked)
 	entry.enable_clicked.connect(_on_enable_clicked)
@@ -285,11 +286,49 @@ func update_resource(p_resource: Resource, p_id: int) -> void:
 		plugin.select_terrain()
 		await get_tree().process_frame
 
-	if plugin.is_terrain_valid():
-		if type == Terrain3DAssets.TYPE_TEXTURE:
-			plugin.terrain.assets.set_texture_asset(p_id, p_resource)
-		else:
-			plugin.terrain.assets.set_mesh_asset(p_id, p_resource)
+	if not plugin.is_terrain_valid():
+		return
+	var is_texture: bool = type == Terrain3DAssets.TYPE_TEXTURE
+	var assets: Terrain3DAssets = plugin.terrain.assets
+	var set_asset: Callable = assets.set_texture_asset if is_texture else assets.set_mesh_asset
+	var count: int = assets.get_texture_count() if is_texture else assets.get_mesh_count()
+	var old_resource: Resource
+	if p_id < count:
+		old_resource = assets.get_texture_asset(p_id) if is_texture else assets.get_mesh_asset(p_id)
+	# Removing can't be undone as it clears the asset, and deletes instances
+	if not p_resource or p_resource == old_resource:
+		set_asset.call(p_id, p_resource)
+		return
+	plugin.create_undo_action("Terrain3D %s %s" % [ "Change" if old_resource else "Add", "Texture" if is_texture else "Mesh" ])
+	plugin.add_do_method(set_asset.bind(p_id, p_resource))
+	plugin.add_undo_method(set_asset.bind(p_id, old_resource))
+	plugin.commit_action(true)
+
+
+## Adds multiple assets at the end of the list with one undo action
+func add_assets(p_resources: Array[Terrain3DAssetResource]) -> void:
+	if not plugin.is_terrain_valid():
+		plugin.select_terrain()
+		await get_tree().process_frame
+	if not plugin.is_terrain_valid():
+		return
+	var is_texture: bool = type == Terrain3DAssets.TYPE_TEXTURE
+	var assets: Terrain3DAssets = plugin.terrain.assets
+	var set_asset: Callable = assets.set_texture_asset if is_texture else assets.set_mesh_asset
+	var start: int = assets.get_texture_count() if is_texture else assets.get_mesh_count()
+	var max_count: int = Terrain3DAssets.MAX_TEXTURES if is_texture else Terrain3DAssets.MAX_MESHES
+	var count: int = mini(p_resources.size(), max_count - start)
+	if count < p_resources.size():
+		push_warning("Only adding %d of %d assets, as the limit is %d" % [ count, p_resources.size(), max_count ])
+	if count <= 0:
+		return
+	plugin.create_undo_action("Terrain3D Add %s" % [ "Textures" if is_texture else "Meshes" ])
+	for i in count:
+		plugin.add_do_method(set_asset.bind(start + i, p_resources[i]))
+	# Only the last asset can be removed, others are cleared
+	for i in range(count - 1, -1, -1):
+		plugin.add_undo_method(set_asset.bind(start + i, null))
+	plugin.commit_action(true)
 
 
 func _on_thumbnail_updated(p_id: int) -> void:

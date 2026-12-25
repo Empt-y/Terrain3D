@@ -3,6 +3,7 @@ class_name Terrain3DListEntry
 extends MarginContainer
 
 signal changed(resource: Resource)
+signal dropped_multiple(resources: Array[Terrain3DAssetResource])
 signal hovered
 signal clicked
 
@@ -280,8 +281,9 @@ func _gui_input(p_event: InputEvent) -> void:
 
 func _can_drop_data(p_at_position: Vector2, p_data: Variant) -> bool:
 	drop_data = false
-	if typeof(p_data) == TYPE_DICTIONARY:
-		if p_data.files.size() == 1:
+	if typeof(p_data) == TYPE_DICTIONARY and p_data.has("files"):
+		# Multiple files can only be dropped on the add button
+		if p_data.files.size() == 1 or (p_data.files.size() > 1 and not resource):
 			queue_redraw()
 			drop_data = true
 	return drop_data
@@ -289,12 +291,15 @@ func _can_drop_data(p_at_position: Vector2, p_data: Variant) -> bool:
 	
 func _drop_data(p_at_position: Vector2, p_data: Variant) -> void:
 	if typeof(p_data) == TYPE_DICTIONARY:
+		if p_data.files.size() > 1:
+			_drop_multiple(p_data.files)
+			return
 		var res: Resource = load(p_data.files[0])
 		if res is Texture2D and type == Terrain3DAssets.TYPE_TEXTURE:
-			var ta := Terrain3DTextureAsset.new()
+			var ta: Terrain3DTextureAsset = Terrain3DTexturePairMatcher.create_asset(p_data.files[0], \
+				Terrain3DTexturePairMatcher.find_normal_sibling(p_data.files[0]))
 			if resource is Terrain3DTextureAsset:
 				ta.id = resource.id
-			ta.set_albedo_texture(res)
 			set_edited_resource(ta, false)
 			resource = ta
 		elif res is Terrain3DTextureAsset and type == Terrain3DAssets.TYPE_TEXTURE:
@@ -316,6 +321,34 @@ func _drop_data(p_at_position: Vector2, p_data: Variant) -> void:
 			return
 		clicked.emit()
 		edit_clicked.emit(self)
+
+
+func _drop_multiple(p_files: PackedStringArray) -> void:
+	var assets: Array[Terrain3DAssetResource]
+	if type == Terrain3DAssets.TYPE_TEXTURE:
+		# Textures are albedo maps, except for those that are the normal map of another
+		var normals: Dictionary[String, String]
+		for file in p_files:
+			normals[file] = Terrain3DTexturePairMatcher.find_normal_sibling(file)
+		for file in p_files:
+			var res: Resource = load(file)
+			if res is Terrain3DTextureAsset:
+				assets.push_back(res)
+			elif res is Texture2D and file not in normals.values():
+				assets.push_back(Terrain3DTexturePairMatcher.create_asset(file, normals[file]))
+	else:
+		for file in p_files:
+			var res: Resource = load(file)
+			if res is Terrain3DMeshAsset:
+				assets.push_back(res)
+			elif res is PackedScene:
+				var ma := Terrain3DMeshAsset.new()
+				ma.set_scene_file(res)
+				assets.push_back(ma)
+	if assets.is_empty():
+		push_warning("Dropped files have no %s" % ["textures" if type == Terrain3DAssets.TYPE_TEXTURE else "meshes"])
+		return
+	dropped_multiple.emit(assets)
 
 
 func set_edited_resource(p_res: Resource, p_no_signal: bool = true) -> void:

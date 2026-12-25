@@ -123,6 +123,8 @@ Finally, when the dock is in the sidebar, there are three vertical, grey dots, s
 
 You can add resources by dragging a texture onto the `Add Texture` icon, a mesh (a packed scene: tscn, scn, fbx, glb) onto the `Add Mesh` icon, or by clicking either `Add` button and setting them up manually.
 
+Multiple files can be dropped at once. When adding an albedo texture, a normal map in the same directory with a matching name, such as `rock_albedo.png` and `rock_normal.png`, is added with it. Click `Import Pairs...` to review or change which textures are paired before adding them.
+
 If you add a new texture and the terrain turns white, see [Troubleshooting](troubleshooting.md#added-a-texture-now-the-terrain-is-white).
 
 Each asset resource type has their own settings described in the API docs for [Terrain3DTextureAsset](../api/class_terrain3dtextureasset.rst) and [Terrain3DMeshAsset](../api/class_terrain3dmeshasset.rst).
