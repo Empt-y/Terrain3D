@@ -9,8 +9,9 @@ ARGUMENTS.setdefault("api_version", "4.6")
 env = SConscript("godot-cpp/SConstruct")
 
 opts = Variables([], ARGUMENTS)
-opts.Add(EnumVariable("library_type", "Build a shared library (the add-on) or a static archive", "shared", ("shared", "static")))
+opts.Add(EnumVariable("library_type", "Build a shared library or a static archive", "shared", ("shared", "static")))
 opts.Update(env)
+Help(opts.GenerateHelpText(env), append=True)
 
 # Add source files.
 env.Append(CPPPATH=["src/"])

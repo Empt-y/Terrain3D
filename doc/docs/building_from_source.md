@@ -125,6 +125,10 @@ scons dev_build=yes
 ```
 
 
+### Static library
+
+To link Terrain3D into a custom Godot build instead of loading it as an add-on, build a static archive with `library_type=static`. It must be linked with the godot-cpp static library built with the same options.
+
 ### Clean up build files
 ```
 # Linux, other Unix, Git bash on Windows
