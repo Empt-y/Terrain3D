@@ -168,7 +168,7 @@ func show_add_buttons(p_enable: bool) -> void:
 
 func update_tooltips() -> void:
 	for button in add_tool_group.get_buttons() + sub_tool_group.get_buttons():
-		var text: String = button.get_meta("Text")
+		var text: String = tr(button.get_meta("Text"))
 		var shortcut: String = button.get_meta("Shortcut")
 		var key: String = plugin.get_shortcut_text(shortcut) if shortcut else ""
 		button.set_tooltip_text("%s (%s)" % [ text, key ] if key else text)

@@ -29,6 +29,7 @@ func generate_terrain_popup() -> void:
 		push_error("Disable editor streaming before generating terrain, as all regions are replaced")
 		return
 	dialog = load(TERRAIN_GENERATION).instantiate()
+	dialog.set_translation_domain(get_translation_domain())
 	dialog.hide()
 	
 	# Nodes
@@ -82,11 +83,12 @@ func _on_confirmed() -> void:
 	var confirm := ConfirmationDialog.new()
 	confirm.title = "Replace Terrain"
 	confirm.ok_button_text = "Delete and Generate"
-	confirm.dialog_text = ("This deletes all %d regions of this terrain, including their sculpting, painting, and " + \
+	confirm.dialog_text = tr("This deletes all %d regions of this terrain, including their sculpting, painting, and " + \
 		"meshes, and clears the undo history of this scene.\n\nThe files in %s are replaced when you save the " + \
 		"scene. Until then, reload the scene without saving to restore them.") % \
 		[ count, terrain.data_directory if terrain.data_directory else "the data directory" ]
 	confirm.dialog_autowrap = true
+	confirm.set_translation_domain(get_translation_domain())
 	confirm.min_size = Vector2i(500, 200) * EditorInterface.get_editor_scale()
 	confirm.confirmed.connect(func():
 		if is_instance_valid(terrain):
