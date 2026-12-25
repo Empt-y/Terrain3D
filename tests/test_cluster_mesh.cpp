@@ -1,12 +1,14 @@
 // Copyright © 2023-2026 Cory Petkovsek, Roope Palmroos, and Contributors.
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <set>
 #include <tuple>
 #include <vector>
 
 #include "terrain_3d_cluster_mesh.h"
+#include "terrain_3d_cluster_renderer.h"
 #include "tests.h"
 
 using namespace Terrain3DTests;
@@ -648,7 +650,182 @@ void test_bad_meshes() {
 	EXPECT_TRUE(clusters->get_surface_offsets() == PackedInt32Array({ 0, 0, 1 }));
 }
 
+///////////////////////////
+// GPU
+///////////////////////////
+
+using Renderer = Terrain3DClusterRenderer;
+
+TypedArray<Transform3D> make_transforms() {
+	TypedArray<Transform3D> transforms;
+	transforms.push_back(Transform3D());
+	transforms.push_back(Transform3D(Basis(Vector3(0.f, 1.f, 0.f), 1.f), Vector3(4.f, 1.f, -6.f)));
+	transforms.push_back(Transform3D(Basis::from_scale(V3(3.f)), Vector3(-30.f, 0.f, -20.f)));
+	transforms.push_back(Transform3D(Basis::from_scale(Vector3(1.f, 2.f, 0.5f)), Vector3(9.f, 0.f, 3.f)));
+	transforms.push_back(Transform3D(Basis(Vector3(1.f, 0.f, 0.f), 2.f).scaled(V3(0.1f)), Vector3(0.f, 2.f, 0.f)));
+	transforms.push_back(Transform3D(Basis(), Vector3(5000.f, 100.f, -8000.f)));
+	return transforms;
+}
+
+// Compares what the GPU picked with Terrain3DClusterMesh::select_clusters_from()
+void compare_selection(const Ref<Renderer> &p_renderer, const CrackChecker &p_checker, const Vector3 &p_camera, const real_t p_error, int &r_clusters, int &r_different, int &r_wrong) {
+	const Ref<ClusterMesh> mesh = p_renderer->get_cluster_mesh();
+	const TypedArray<Transform3D> transforms = p_renderer->get_instances();
+	p_renderer->update(p_camera, p_error);
+	const TypedArray<PackedInt32Array> selections = p_renderer->read_selection();
+	EXPECT_EQ(selections.size(), transforms.size());
+	for (int i = 0; i < MIN(selections.size(), transforms.size()); i++) {
+		const Transform3D transform = p_renderer->get_transform() * Transform3D(transforms[i]);
+		const Vector3 scale = transform.basis.get_scale_abs();
+		const real_t error = p_error * MIN(scale.x, MIN(scale.y, scale.z)) / MAX(scale.x, MAX(scale.y, scale.z));
+		const Vector3 camera = transform.affine_inverse().xform(p_camera);
+		const std::vector<int> gpu = to_vector(selections[i]);
+		const std::vector<int> cpu = to_vector(mesh->select_clusters_from(camera, error));
+		r_clusters += int(cpu.size());
+		if (gpu == cpu) {
+			continue;
+		}
+		// Rounding may change the answer for a group that is almost exactly at the limit. That is fine, as long
+		// as the whole group changes, so there are still no cracks
+		std::vector<int> different;
+		std::set_symmetric_difference(gpu.begin(), gpu.end(), cpu.begin(), cpu.end(), std::back_inserter(different));
+		r_different += int(different.size());
+		for (const int id : different) {
+			const ClusterMesh::Cluster &cluster = mesh->get_clusters()[id];
+			bool is_close = false;
+			for (const int group_id : { cluster.group, cluster.refined_group }) {
+				if (group_id != ClusterMesh::SOURCE_GROUP) {
+					const ClusterMesh::Group &group = mesh->get_groups()[group_id];
+					const Vector3 center(group.sphere.center[0], group.sphere.center[1], group.sphere.center[2]);
+					const double allowed = MAX(0.0, double(camera.distance_to(center)) - group.sphere.radius) * error;
+					is_close = is_close || Math::abs(group.error - allowed) <= allowed * 0.001;
+				}
+			}
+			r_wrong += is_close ? 0 : 1;
+		}
+		r_wrong += p_checker.count_cracks(gpu);
+	}
+}
+
+void test_gpu_selection() {
+	for (int surfaces = 1; surfaces <= 2; surfaces++) {
+		Ref<ClusterMesh> mesh;
+		mesh.instantiate();
+		mesh->build(make_sphere(100, 200, surfaces));
+		const CrackChecker checker(mesh);
+		Ref<Renderer> renderer;
+		renderer.instantiate();
+		renderer->set_cluster_mesh(mesh);
+		renderer->set_instances(make_transforms());
+
+		int clusters = 0, different = 0, wrong = 0, count = 0;
+		for (const Transform3D &transform : { Transform3D(), Transform3D(Basis(V3_UP, 0.5f), Vector3(10.f, -5.f, 2.f)) }) {
+			renderer->set_transform(transform);
+			for (const real_t error : { 0.f, 0.0005f, 0.002f, 0.01f, 0.1f, 10.f }) {
+				for (const Vector3 &camera : { Vector3(0.f, 0.f, 0.f), Vector3(1.5f, 0.2f, 0.f), Vector3(6.f, 3.f, 2.f), Vector3(-40.f, 10.f, 60.f), Vector3(4990.f, 100.f, -8000.f) }) {
+					compare_selection(renderer, checker, camera, error, clusters, different, wrong);
+					count++;
+				}
+			}
+		}
+		UtilityFunctions::print("GPU, ", surfaces, " surfaces: ", count, " views, ", clusters, " clusters, ", different, " different by rounding, ", wrong, " wrong");
+		EXPECT_EQ(wrong, 0);
+		EXPECT_TRUE(different < clusters / 1000);
+		EXPECT_TRUE(clusters > 1000);
+	}
+}
+
+void test_gpu_changes() {
+	Ref<ClusterMesh> sphere, sheet;
+	sphere.instantiate();
+	sphere->build(make_sphere(40, 80));
+	sheet.instantiate();
+	sheet->build(make_sheet(60));
+	const Vector3 camera(0.f, 0.f, 3.f);
+
+	Ref<Renderer> renderer;
+	renderer.instantiate();
+	// Nothing to draw yet
+	renderer->update(camera, 0.01f);
+	EXPECT_EQ(renderer->read_selection().size(), 0);
+	renderer->set_instances(make_transforms());
+	renderer->update(camera, 0.01f);
+	EXPECT_EQ(renderer->read_selection().size(), 0);
+
+	// Other meshes and instance counts, also while the GPU is busy
+	for (int i = 0; i < 6; i++) {
+		const Ref<ClusterMesh> mesh = i % 2 ? sheet : sphere;
+		const CrackChecker checker(mesh);
+		renderer->set_cluster_mesh(mesh);
+		TypedArray<Transform3D> transforms = make_transforms();
+		transforms.resize(1 + i);
+		renderer->set_instances(transforms);
+		int clusters = 0, different = 0, wrong = 0;
+		compare_selection(renderer, checker, camera, 0.003f, clusters, different, wrong);
+		EXPECT_EQ(wrong, 0);
+	}
+
+	// More than one dispatch of 65535 instances
+	TypedArray<Transform3D> many;
+	many.resize(70000);
+	for (int i = 0; i < many.size(); i++) {
+		many[i] = Transform3D(Basis(), Vector3(real_t(i % 300) * 3.f, 0.f, real_t(i / 300) * -3.f));
+	}
+	Ref<BoxMesh> box;
+	box.instantiate();
+	Ref<ClusterMesh> small;
+	small.instantiate();
+	small->build(box);
+	renderer->set_cluster_mesh(small);
+	renderer->set_instances(many);
+	renderer->update(camera, 0.f);
+	TypedArray<PackedInt32Array> selections = renderer->read_selection();
+	int missing = 0;
+	for (int i = 0; i < selections.size(); i++) {
+		missing += PackedInt32Array(selections[i]).size() == 1 ? 0 : 1;
+	}
+	EXPECT_EQ(selections.size(), many.size());
+	EXPECT_EQ(missing, 0);
+
+	// Never writes more than there is space for
+	renderer->set_max_clusters(100);
+	renderer->update(camera, 0.f);
+	selections = renderer->read_selection();
+	int drawn = 0;
+	for (int i = 0; i < selections.size(); i++) {
+		drawn += PackedInt32Array(selections[i]).size();
+	}
+	EXPECT_EQ(drawn, 100);
+
+	renderer->set_max_clusters(Renderer::DEFAULT_MAX_CLUSTERS);
+	renderer->set_instances(TypedArray<Transform3D>());
+	renderer->update(camera, 0.f);
+	EXPECT_EQ(renderer->read_selection().size(), 0);
+	renderer->set_cluster_mesh(Ref<ClusterMesh>());
+	renderer->update(camera, 0.f);
+	EXPECT_EQ(renderer->read_selection().size(), 0);
+
+	// Freed straight after use
+	for (int i = 0; i < 10; i++) {
+		Ref<Renderer> temporary;
+		temporary.instantiate();
+		temporary->set_cluster_mesh(sphere);
+		temporary->set_instances(make_transforms());
+		temporary->update(camera, 0.01f);
+	}
+	RS->force_sync();
+}
+
 } // namespace
+
+void test_cluster_renderer(Terrain3D *p_terrain) {
+	if (!Renderer::is_supported()) {
+		UtilityFunctions::print("Skipped, as there is no RenderingDevice. Don't use --headless to run this");
+		return;
+	}
+	test_gpu_selection();
+	test_gpu_changes();
+}
 
 void test_cluster_mesh(Terrain3D *p_terrain) {
 	test_levels();

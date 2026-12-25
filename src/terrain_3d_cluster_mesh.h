@@ -113,6 +113,7 @@ public:
 	const PackedVector3Array &get_vertices() const { return _vertices; }
 	const PackedVector3Array &get_normals() const { return _normals; }
 	const PackedVector2Array &get_uvs() const { return _uvs; }
+	const PackedColorArray &get_colors() const { return _colors; }
 
 protected:
 	static void _bind_methods();

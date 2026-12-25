@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Stores a mesh as clusters of up to 128 triangles, at many levels of detail, similar to Unreal's Nanite. Each part of the mesh can be shown at a different level without cracks between them.
-		This class builds, saves, and selects clusters. The renderer doesn't use them yet. Run [code]res://tests/cluster_view.tscn[/code] to see how they work.
+		This class builds, saves, and selects clusters. Use [Terrain3DClusterRenderer] to draw them. The instancer doesn't use either yet. Run [code]res://tests/cluster_view.tscn[/code] to see how they work.
 		[codeblock]
 		var clusters := Terrain3DClusterMesh.new()
 		if clusters.build(mesh) == OK:

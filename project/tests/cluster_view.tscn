@@ -56,6 +56,11 @@ text = "Colors"
 unique_name_in_owner = true
 focus_mode = 0
 
+[node name="Gpu" type="CheckButton" parent="Panel/Margin/Box"]
+unique_name_in_owner = true
+focus_mode = 0
+text = "GPU"
+
 [node name="Freeze" type="CheckButton" parent="Panel/Margin/Box"]
 unique_name_in_owner = true
 focus_mode = 0

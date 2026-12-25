@@ -26,6 +26,7 @@ const TestSuite SUITES[] = {
 	{ "instance_collision", test_instance_collision },
 	{ "streaming", test_streaming },
 	{ "cluster_mesh", test_cluster_mesh },
+	{ "cluster_renderer", test_cluster_renderer },
 };
 
 } // namespace

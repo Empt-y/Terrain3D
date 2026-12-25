@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="Terrain3DClusterRenderer" inherits="RefCounted" experimental="" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Draws many instances of a [Terrain3DClusterMesh], and picks the level of detail of every part on the GPU.
+	</brief_description>
+	<description>
+		Each frame, a compute shader picks the clusters to draw for all instances. They are drawn with one indirect MultiMesh for each surface, and the CPU does almost no work.
+		[codeblock]
+		var renderer := Terrain3DClusterRenderer.new() # Keep a reference to this
+
+		func _ready() -> void:
+		    renderer.scenario = get_world_3d().scenario
+		    renderer.cluster_mesh = load("res://rock_clusters.res")
+		    renderer.instances = [Transform3D(), Transform3D(Basis(), Vector3(5, 0, 0))]
+
+		func _process(_delta: float) -> void:
+		    var camera: Camera3D = get_viewport().get_camera_3d()
+		    var height: float = get_viewport().get_visible_rect().size.y
+		    var pixels: float = 1.0 # Error to allow on screen
+		    renderer.update(camera.global_position, pixels * 2.0 * tan(deg_to_rad(camera.fov) / 2.0) / height)
+		[/codeblock]
+		This is a work in progress, with these limits:
+		- All surfaces use the material from [method get_material]. Materials of the mesh are not used.
+		- All viewports and shadows show the clusters that were picked for the last camera given to [method update].
+		- Clusters that are off screen, or hidden behind others, are also drawn.
+		- The Compatibility renderer is not supported.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_drawn_cluster_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of clusters drawn a few frames ago.
+			</description>
+		</method>
+		<method name="get_drawn_triangle_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of triangles in the clusters picked a few frames ago.
+			</description>
+		</method>
+		<method name="get_material" qualifiers="const">
+			<return type="ShaderMaterial" />
+			<description>
+				Returns the material used to draw. Its [code]albedo[/code] and [code]roughness[/code] parameters can be changed. Don't replace the shader, as it reads the clusters.
+			</description>
+		</method>
+		<method name="is_supported" qualifiers="static">
+			<return type="bool" />
+			<description>
+				Returns false if clusters can't be drawn, as there is no [RenderingDevice]. This is the case in the Compatibility renderer, and with [code]--headless[/code].
+			</description>
+		</method>
+		<method name="read_selection">
+			<return type="PackedInt32Array[]" />
+			<description>
+				Returns the ids of the clusters that are drawn for each instance. This waits for the GPU, which is very slow, so only use it for debugging.
+			</description>
+		</method>
+		<method name="update">
+			<return type="void" />
+			<param index="0" name="camera_position" type="Vector3" />
+			<param index="1" name="error_per_distance" type="float" />
+			<description>
+				Picks the clusters to draw, as in [method Terrain3DClusterMesh.select_clusters_from], but with the camera position in global space. Call this every frame, or when the camera has moved. Until the first call nothing is drawn.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="cluster_mesh" type="Terrain3DClusterMesh" setter="set_cluster_mesh" getter="get_cluster_mesh">
+			The mesh to draw. It is uploaded to the GPU when set. If it is built again, set this again.
+		</member>
+		<member name="debug_colors" type="int" setter="set_debug_colors" getter="get_debug_colors" enum="Terrain3DClusterMesh.DebugColors" default="0">
+			Colors that show how the clusters were made.
+		</member>
+		<member name="instances" type="Transform3D[]" setter="set_instances" getter="get_instances" default="[]">
+			Where to draw the mesh, relative to [member transform]. Changing this uploads all of them, and nothing is drawn until the next [method update].
+		</member>
+		<member name="max_clusters" type="int" setter="set_max_clusters" getter="get_max_clusters" default="262144">
+			The most clusters that can be drawn at once for each surface. The memory used is up to 64 bytes for each. If more are needed, some are left out and a warning is shown.
+		</member>
+		<member name="scenario" type="RID" setter="set_scenario" getter="get_scenario" default="RID()">
+			The world to draw in, from [member World3D.scenario].
+		</member>
+		<member name="transform" type="Transform3D" setter="set_transform" getter="get_transform" default="Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)">
+			Moves all instances.
+		</member>
+		<member name="visible" type="bool" setter="set_visible" getter="is_visible" default="true">
+			If false, nothing is drawn, and [method update] does nothing.
+		</member>
+	</members>
+</class>

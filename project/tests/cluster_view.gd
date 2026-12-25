@@ -1,5 +1,6 @@
 # Copyright © 2023-2026 Cory Petkovsek, Roope Palmroos, and Contributors.
 # Shows how Terrain3DClusterMesh picks a level of detail for each part of a mesh.
+# Terrain3DClusterRenderer does the same on the GPU, which is much faster. Turn off GPU to use the CPU instead.
 #
 # Run it with: godot --path project res://tests/cluster_view.tscn
 #
@@ -24,6 +25,7 @@ var rocks: Array[MeshInstance3D]
 var selections: Array[PackedInt32Array]
 var build_thread := Thread.new()
 var camera_speed := 5.0
+var renderer: Terrain3DClusterRenderer # Draws all rocks on the GPU
 var material := StandardMaterial3D.new()
 
 @onready var camera: Camera3D = $Camera3D
@@ -31,6 +33,7 @@ var material := StandardMaterial3D.new()
 @onready var error_label: Label = %ErrorLabel
 @onready var error_slider: HSlider = %ErrorSlider
 @onready var color_mode: OptionButton = %ColorMode
+@onready var gpu: CheckButton = %Gpu
 @onready var freeze: CheckButton = %Freeze
 @onready var wireframe: CheckButton = %Wireframe
 
@@ -45,7 +48,11 @@ func _ready() -> void:
 	color_mode.item_selected.connect(func(index: int) -> void:
 		selections.clear() # Makes the meshes again
 		var is_off: bool = COLOR_MODES.values()[index] == Terrain3DClusterMesh.COLORS_NONE
-		material.albedo_color = Color(0.45, 0.43, 0.4) if is_off else Color.WHITE)
+		material.albedo_color = Color(0.45, 0.43, 0.4) if is_off else Color.WHITE
+		_update_mode())
+	gpu.disabled = not Terrain3DClusterRenderer.is_supported()
+	gpu.button_pressed = not gpu.disabled
+	gpu.toggled.connect(func(_on: bool) -> void: _update_mode())
 	wireframe.toggled.connect(func(on: bool) -> void:
 		get_viewport().debug_draw = Viewport.DEBUG_DRAW_WIREFRAME if on else Viewport.DEBUG_DRAW_DISABLED)
 	stats.text = "Building clusters. This takes a few seconds the first time..."
@@ -120,18 +127,56 @@ func _place_rocks() -> void:
 		rock.rotation.y = i * 1.3
 		add_child(rock)
 		rocks.push_back(rock)
+	if Terrain3DClusterRenderer.is_supported():
+		renderer = Terrain3DClusterRenderer.new()
+		renderer.scenario = get_world_3d().scenario
+		renderer.cluster_mesh = clusters
+		var transforms: Array[Transform3D]
+		for rock in rocks:
+			transforms.push_back(rock.global_transform)
+		renderer.instances = transforms
+	_update_mode()
+
+
+func _update_mode() -> void:
+	if not renderer:
+		return
+	renderer.visible = gpu.button_pressed
+	renderer.debug_colors = COLOR_MODES.values()[color_mode.selected]
+	renderer.get_material().set_shader_parameter("albedo", material.albedo_color)
+	for rock in rocks:
+		rock.visible = not gpu.button_pressed
 
 
 func _update_rocks() -> void:
+	if gpu.button_pressed:
+		_update_gpu()
+	else:
+		_update_cpu()
+
+
+# How large the allowed error is 1m from the camera
+func _get_error() -> float:
+	var viewport_height := get_viewport().get_visible_rect().size.y
+	return error_slider.value * 2.0 * tan(deg_to_rad(camera.fov) / 2.0) / viewport_height
+
+
+func _update_gpu() -> void:
+	var start := Time.get_ticks_usec()
+	if not freeze.button_pressed:
+		renderer.update(camera.global_position, _get_error())
+	var time := Time.get_ticks_usec() - start
+	_show_stats(renderer.get_drawn_triangle_count(), renderer.get_drawn_cluster_count(), "CPU time: %.2f ms" % (time / 1000.0))
+
+
+func _update_cpu() -> void:
 	var select_time := 0
 	var mesh_time := 0
 	var triangles := 0
 	var cluster_count := 0
 	if selections.is_empty():
 		selections.resize(rocks.size())
-	# How large the allowed error is 1m from the camera
-	var viewport_height := get_viewport().get_visible_rect().size.y
-	var error := error_slider.value * 2.0 * tan(deg_to_rad(camera.fov) / 2.0) / viewport_height
+	var error := _get_error()
 	for i in rocks.size():
 		var rock := rocks[i]
 		var selection := selections[i]
@@ -147,10 +192,14 @@ func _update_rocks() -> void:
 			mesh_time += Time.get_ticks_usec() - start
 		triangles += clusters.get_triangle_count(selection)
 		cluster_count += selection.size()
+	_show_stats(triangles, cluster_count, "Selecting: %.2f ms\nUpdating meshes: %.1f ms" % [select_time / 1000.0, mesh_time / 1000.0])
+
+
+func _show_stats(triangles: int, cluster_count: int, times: String) -> void:
 	var total := clusters.get_level_triangle_count(0) * rocks.size()
-	stats.text = "Triangles: %s of %s (%.1f%%)\nClusters: %d\nSelecting: %.2f ms\nUpdating meshes: %.1f ms\n%d fps" % [
+	stats.text = "Triangles: %s of %s (%.1f%%)\nClusters: %d\n%s\n%d fps" % [
 		_group_digits(triangles), _group_digits(total), 100.0 * triangles / total, cluster_count,
-		select_time / 1000.0, mesh_time / 1000.0, Engine.get_frames_per_second()]
+		times, Engine.get_frames_per_second()]
 
 
 func _group_digits(value: int) -> String:
