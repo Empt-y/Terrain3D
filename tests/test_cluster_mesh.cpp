@@ -246,7 +246,7 @@ std::vector<int> select_from_camera(const Ref<ClusterMesh> &p_mesh, const Vector
 	const auto is_good_enough = [&](const int p_group) {
 		const ClusterMesh::Group &group = p_mesh->get_groups()[p_group];
 		const Vector3 center(group.sphere.center[0], group.sphere.center[1], group.sphere.center[2]);
-		return group.error <= MAX(p_camera.distance_to(center) - group.sphere.radius, real_t(0.001f)) * p_angle;
+		return group.error <= MAX(p_camera.distance_to(center) - group.sphere.radius, real_t(0.f)) * p_angle;
 	};
 	std::vector<int> selected;
 	for (int i = 0; i < p_mesh->get_cluster_count(); i++) {
@@ -255,6 +255,8 @@ std::vector<int> select_from_camera(const Ref<ClusterMesh> &p_mesh, const Vector
 			selected.push_back(i);
 		}
 	}
+	// The real selection must match this, which calculates it separately
+	EXPECT_TRUE(selected == to_vector(p_mesh->select_clusters_from(p_camera, p_angle)));
 	return selected;
 }
 
@@ -454,6 +456,66 @@ void test_crack_checker() {
 	EXPECT_TRUE(checker.count_cracks(halves) > 0);
 }
 
+// Counts triangles close to, and far from, the camera
+void test_camera() {
+	Ref<ClusterMesh> clusters;
+	clusters.instantiate();
+	clusters->build(make_sphere(200, 400));
+	const Vector3 camera(1.3f, 0.f, 0.f);
+	const PackedInt32Array selected = clusters->select_clusters_from(camera, 0.003f);
+	int near_level = 0, far_level = 0, near_count = 0, far_count = 0;
+	for (int i = 0; i < selected.size(); i++) {
+		const int level = clusters->get_group_levels()[clusters->get_clusters()[selected[i]].group];
+		const real_t x = clusters->get_cluster_spheres()[selected[i]].center[0];
+		if (x > 0.8f) {
+			near_level += level;
+			near_count++;
+		} else if (x < 0.f) {
+			far_level += level;
+			far_count++;
+		}
+	}
+	EXPECT_TRUE(near_count > 0 && far_count > 0);
+	EXPECT_TRUE(real_t(near_level) / MAX(near_count, 1) + 1.f < real_t(far_level) / MAX(far_count, 1));
+
+	// Moving away, or allowing more error, needs fewer triangles
+	int previous = INT32_MAX;
+	for (const real_t distance : { 1.2f, 2.f, 5.f, 20.f, 100.f }) {
+		const int triangles = clusters->get_triangle_count(clusters->select_clusters_from(Vector3(0.f, distance, 0.f), 0.001f));
+		EXPECT_TRUE(triangles < previous);
+		previous = triangles;
+	}
+	// Odd values still show the whole mesh
+	const int source = clusters->get_level_triangle_count(0);
+	EXPECT_EQ(clusters->get_triangle_count(clusters->select_clusters_from(camera, 0.f)), source);
+	EXPECT_EQ(clusters->get_triangle_count(clusters->select_clusters_from(camera, NAN)), source);
+	EXPECT_TRUE(clusters->select_clusters_from(camera, INFINITY).size() > 0);
+	EXPECT_TRUE(clusters->select_clusters_from(V3_NAN, 0.001f).size() > 0);
+}
+
+void test_debug_mesh() {
+	Ref<ClusterMesh> clusters;
+	clusters.instantiate();
+	EXPECT_EQ(clusters->create_debug_mesh(PackedInt32Array({ 0 }))->get_surface_count(), 0); // Not built
+	clusters->build(make_sphere(60, 120, 2));
+	PackedInt32Array selected = clusters->select_clusters(0.01f);
+	const int triangles = clusters->get_triangle_count(selected);
+	for (int colors = 0; colors < ClusterMesh::COLORS_MAX; colors++) {
+		const Ref<ArrayMesh> mesh = clusters->create_debug_mesh(selected, ClusterMesh::DebugColors(colors));
+		EXPECT_EQ(mesh->get_surface_count(), 2);
+		EXPECT_EQ(count_mesh_triangles(mesh), triangles);
+		// The same triangles, so they enclose the same volume
+		Ref<ClusterMesh> copy;
+		copy.instantiate();
+		copy->build(mesh);
+		EXPECT_NEAR(get_volume(copy, to_vector(copy->select_clusters(0.f))), get_volume(clusters, to_vector(selected)), 0.0001);
+	}
+	// Ids that don't exist are ignored
+	selected.push_back(-1);
+	selected.push_back(clusters->get_cluster_count());
+	EXPECT_EQ(count_mesh_triangles(clusters->create_debug_mesh(selected)), triangles);
+}
+
 void test_cracks() {
 	check_mesh("Sphere", make_sphere(100, 200));
 	check_mesh("Sphere, 2 surfaces", make_sphere(80, 160, 2));
@@ -592,6 +654,8 @@ void test_cluster_mesh(Terrain3D *p_terrain) {
 	test_levels();
 	test_crack_checker();
 	test_cracks();
+	test_camera();
+	test_debug_mesh();
 	test_saving();
 	test_bad_meshes();
 }

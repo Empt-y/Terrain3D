@@ -32,6 +32,14 @@ public:
 	static constexpr int MAX_TRIANGLES = 128; // Per cluster
 	static constexpr int SOURCE_GROUP = -1; // refined_group of clusters with the original triangles
 
+	enum DebugColors {
+		COLORS_NONE, // Original vertex colors
+		COLORS_CLUSTERS,
+		COLORS_GROUPS,
+		COLORS_LEVELS,
+		COLORS_MAX,
+	};
+
 	struct Cluster {
 		int32_t index_offset; // First of triangle_count * 3 entries in the index list
 		int32_t triangle_count;
@@ -65,6 +73,9 @@ private:
 	PackedInt32Array _surface_offsets; // First cluster of each surface, then the cluster count
 
 	bool _is_consistent() const;
+	template <typename GoodEnough>
+	PackedInt32Array _select(const GoodEnough &p_is_good_enough) const;
+	Color _get_debug_color(const int p_cluster_id, const DebugColors p_colors, const int p_level_count) const;
 
 public:
 	Terrain3DClusterMesh() {}
@@ -87,6 +98,10 @@ public:
 
 	// Clusters to draw so the surface moves by at most about p_error, in mesh units
 	PackedInt32Array select_clusters(const real_t p_error) const;
+	// As above, but allows more error further from the camera, which is in mesh space
+	PackedInt32Array select_clusters_from(const Vector3 &p_camera, const real_t p_error_per_distance) const;
+	// Makes an ordinary mesh of these clusters, for debugging
+	Ref<ArrayMesh> create_debug_mesh(const PackedInt32Array &p_cluster_ids, const DebugColors p_colors = COLORS_CLUSTERS) const;
 
 	// Unchecked, for the renderer and tests
 	const Cluster *get_clusters() const { return reinterpret_cast<const Cluster *>(_clusters.ptr()); }
@@ -102,5 +117,7 @@ public:
 protected:
 	static void _bind_methods();
 };
+
+VARIANT_ENUM_CAST(Terrain3DClusterMesh::DebugColors);
 
 #endif // TERRAIN3D_CLUSTER_MESH_CLASS_H

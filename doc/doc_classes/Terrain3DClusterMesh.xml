@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Stores a mesh as clusters of up to 128 triangles, at many levels of detail, similar to Unreal's Nanite. Each part of the mesh can be shown at a different level without cracks between them.
-		This class builds, saves, and selects clusters. Nothing draws them yet.
+		This class builds, saves, and selects clusters. The renderer doesn't use them yet. Run [code]res://tests/cluster_view.tscn[/code] to see how they work.
 		[codeblock]
 		var clusters := Terrain3DClusterMesh.new()
 		if clusters.build(mesh) == OK:
@@ -30,6 +30,14 @@
 			<return type="void" />
 			<description>
 				Removes all data.
+			</description>
+		</method>
+		<method name="create_debug_mesh" qualifiers="const">
+			<return type="ArrayMesh" />
+			<param index="0" name="cluster_ids" type="PackedInt32Array" />
+			<param index="1" name="colors" type="int" enum="Terrain3DClusterMesh.DebugColors" default="1" />
+			<description>
+				Returns an ordinary mesh of the given clusters, with vertex colors that show how they were made. This is slow, and only meant for debugging. Surfaces without any of the clusters are left out.
 			</description>
 		</method>
 		<method name="get_cluster_count" qualifiers="const">
@@ -89,10 +97,37 @@
 				Returns the clusters that show the whole mesh with the fewest triangles, where the simplification error is no larger than [param error], in mesh units. The error is an estimate of how far the surface moves, and also includes changes to normals. Use 0 for the original triangles, or [constant @GDScript.INF] for the coarsest version.
 			</description>
 		</method>
+		<method name="select_clusters_from" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="camera_position" type="Vector3" />
+			<param index="1" name="error_per_distance" type="float" />
+			<description>
+				Like [method select_clusters], but allows more error in parts further from the camera, so the error looks about the same size everywhere on screen. [param camera_position] is in the space of the mesh, and [param error_per_distance] is the error allowed at a distance of 1. To allow an error of some pixels:
+				[codeblock]
+				var error: float = pixels * 2.0 * tan(deg_to_rad(camera.fov) / 2.0) / viewport_height
+				var position: Vector3 = mesh_instance.global_transform.affine_inverse() * camera.global_position
+				var ids: PackedInt32Array = clusters.select_clusters_from(position, error)
+				[/codeblock]
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="data" type="Dictionary" setter="set_data" getter="get_data" default="{}">
 			The saved contents. Data that is damaged, or from an incompatible version, is rejected and leaves this empty.
 		</member>
 	</members>
+	<constants>
+		<constant name="COLORS_NONE" value="0" enum="DebugColors">
+			Keep the original vertex colors.
+		</constant>
+		<constant name="COLORS_CLUSTERS" value="1" enum="DebugColors">
+			A different color for each cluster.
+		</constant>
+		<constant name="COLORS_GROUPS" value="2" enum="DebugColors">
+			A different color for each group of clusters that change level together.
+		</constant>
+		<constant name="COLORS_LEVELS" value="3" enum="DebugColors">
+			A color for each level of detail, from red for the original triangles, to blue for the coarsest.
+		</constant>
+	</constants>
 </class>

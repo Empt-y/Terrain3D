@@ -29,6 +29,11 @@ struct BuildVertex {
 constexpr float NORMAL_WEIGHTS[] = { 0.5f, 0.5f, 0.5f };
 constexpr unsigned int UV_SEAM_MASK = (1 << 3) | (1 << 4);
 
+// Stays below FLT_MAX, which marks groups that can't be simplified, so something is always selected
+float to_error_limit(const real_t p_error) {
+	return Math::is_nan(p_error) ? 0.f : float(CLAMP(double(p_error), 0.0, double(FLT_MAX) * 0.5));
+}
+
 struct BuildSurface {
 	std::vector<unsigned int> indices;
 };
@@ -215,6 +220,35 @@ bool Terrain3DClusterMesh::_is_consistent() const {
 		}
 	}
 	return true;
+}
+
+// Every selection must use this rule, with a p_is_good_enough that is also true for all finer groups below a
+// group it is true for. Then each part of the mesh is drawn exactly once.
+template <typename GoodEnough>
+PackedInt32Array Terrain3DClusterMesh::_select(const GoodEnough &p_is_good_enough) const {
+	std::vector<char> is_good_enough(get_group_count());
+	for (int i = 0; i < get_group_count(); i++) {
+		is_good_enough[i] = p_is_good_enough(get_groups()[i]);
+	}
+	PackedInt32Array selected;
+	for (int i = 0; i < get_cluster_count(); i++) {
+		const Cluster &cluster = get_clusters()[i];
+		if (!is_good_enough[cluster.group] &&
+				(cluster.refined_group == SOURCE_GROUP || is_good_enough[cluster.refined_group])) {
+			selected.push_back(i);
+		}
+	}
+	return selected;
+}
+
+Color Terrain3DClusterMesh::_get_debug_color(const int p_cluster_id, const DebugColors p_colors, const int p_level_count) const {
+	const int group = get_clusters()[p_cluster_id].group;
+	if (p_colors == COLORS_LEVELS) { // Red for the original triangles, through yellow and green, to blue
+		return Color::from_hsv(0.67f * _group_levels[group] / MAX(1, p_level_count - 1), 0.75f, 0.95f);
+	}
+	// Steps by the golden ratio, so neighboring ids get very different hues
+	const int id = p_colors == COLORS_GROUPS ? group : p_cluster_id;
+	return Color::from_hsv(Math::fposmod(id * 0.61803398875, 1.0), 0.45f + 0.15f * (id % 3), 0.7f + 0.15f * (id / 3 % 3));
 }
 
 ///////////////////////////
@@ -427,19 +461,92 @@ int Terrain3DClusterMesh::get_triangle_count(const PackedInt32Array &p_cluster_i
 }
 
 PackedInt32Array Terrain3DClusterMesh::select_clusters(const real_t p_error) const {
-	PackedInt32Array selected;
-	// Stay below FLT_MAX, which marks groups that can't be simplified, so something is always selected
-	const float error = Math::is_nan(p_error) ? 0.f : float(CLAMP(double(p_error), 0.0, double(FLT_MAX) * 0.5));
-	const Group *groups = get_groups();
-	for (int i = 0; i < get_cluster_count(); i++) {
-		const Cluster &cluster = get_clusters()[i];
-		const bool group_too_coarse = groups[cluster.group].error > error;
-		const bool good_enough = cluster.refined_group == SOURCE_GROUP || groups[cluster.refined_group].error <= error;
-		if (group_too_coarse && good_enough) {
-			selected.push_back(i);
+	const float error = to_error_limit(p_error);
+	return _select([&](const Group &p_group) { return p_group.error <= error; });
+}
+
+// p_error_per_distance is the error allowed 1 unit from the camera. For an error of some pixels on screen, use
+// pixels * 2 * tan(vertical_fov / 2) / viewport_height. If the mesh is scaled evenly this value stays the same,
+// as long as the camera position is transformed into mesh space.
+PackedInt32Array Terrain3DClusterMesh::select_clusters_from(const Vector3 &p_camera, const real_t p_error_per_distance) const {
+	const float error = to_error_limit(p_error_per_distance);
+	const Vector3 camera = p_camera.is_finite() ? p_camera : V3_ZERO;
+	return _select([&](const Group &p_group) {
+		if (p_group.error == FLT_MAX) {
+			return false;
 		}
+		// Uses the closest point of the sphere. It contains the spheres of all finer groups, which are then never
+		// closer, so a group can't look good enough while a finer one below it doesn't.
+		const Sphere &sphere = p_group.sphere;
+		const Vector3 center(sphere.center[0], sphere.center[1], sphere.center[2]);
+		const double distance = MAX(double(camera.distance_to(center)) - sphere.radius, 0.0);
+		return double(p_group.error) <= distance * error;
+	});
+}
+
+Ref<ArrayMesh> Terrain3DClusterMesh::create_debug_mesh(const PackedInt32Array &p_cluster_ids, const DebugColors p_colors) const {
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	const int level_count = get_level_count();
+	for (int s = 0; s < get_surface_count(); s++) {
+		// Colors change at cluster borders, so each cluster gets its own vertices
+		std::vector<unsigned int> sources; // Vertex in this resource, for each new vertex
+		PackedInt32Array indices;
+		std::vector<Color> cluster_colors; // For each new vertex
+		for (int i = 0; i < p_cluster_ids.size(); i++) {
+			const int id = p_cluster_ids[i];
+			if (id < _surface_offsets[s] || id >= _surface_offsets[s + 1]) {
+				continue;
+			}
+			const Cluster &cluster = get_clusters()[id];
+			const int index_count = cluster.triangle_count * 3;
+			unsigned int local_vertices[MAX_TRIANGLES * 3];
+			unsigned char local_indices[MAX_TRIANGLES * 3];
+			const size_t vertex_count = clodLocalIndices(local_vertices, local_indices,
+					reinterpret_cast<const unsigned int *>(_indices.ptr()) + cluster.index_offset, index_count);
+			const int first_vertex = int(sources.size());
+			sources.insert(sources.end(), local_vertices, local_vertices + vertex_count);
+			if (p_colors != COLORS_NONE) {
+				cluster_colors.resize(sources.size(), _get_debug_color(id, p_colors, level_count));
+			}
+			const int64_t first_index = indices.size();
+			indices.resize(first_index + index_count);
+			int32_t *indices_ptr = indices.ptrw() + first_index;
+			for (int j = 0; j < index_count; j++) {
+				indices_ptr[j] = first_vertex + local_indices[j];
+			}
+		}
+		if (sources.empty()) {
+			continue;
+		}
+		PackedVector3Array vertices, normals;
+		PackedVector2Array uvs;
+		PackedColorArray colors;
+		vertices.resize(sources.size());
+		normals.resize(sources.size());
+		uvs.resize(sources.size());
+		colors.resize(sources.size());
+		Vector3 *vertices_ptr = vertices.ptrw();
+		Vector3 *normals_ptr = normals.ptrw();
+		Vector2 *uvs_ptr = uvs.ptrw();
+		Color *colors_ptr = colors.ptrw();
+		for (size_t i = 0; i < sources.size(); i++) {
+			const unsigned int source = sources[i];
+			vertices_ptr[i] = _vertices.ptr()[source];
+			normals_ptr[i] = _normals.ptr()[source];
+			uvs_ptr[i] = _uvs.ptr()[source];
+			colors_ptr[i] = p_colors == COLORS_NONE ? _colors.ptr()[source] : cluster_colors[i];
+		}
+		Array arrays;
+		arrays.resize(Mesh::ARRAY_MAX);
+		arrays[Mesh::ARRAY_VERTEX] = vertices;
+		arrays[Mesh::ARRAY_NORMAL] = normals;
+		arrays[Mesh::ARRAY_TEX_UV] = uvs;
+		arrays[Mesh::ARRAY_COLOR] = colors;
+		arrays[Mesh::ARRAY_INDEX] = indices;
+		mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 	}
-	return selected;
+	return mesh;
 }
 
 ///////////////////////////
@@ -447,6 +554,11 @@ PackedInt32Array Terrain3DClusterMesh::select_clusters(const real_t p_error) con
 ///////////////////////////
 
 void Terrain3DClusterMesh::_bind_methods() {
+	BIND_ENUM_CONSTANT(COLORS_NONE);
+	BIND_ENUM_CONSTANT(COLORS_CLUSTERS);
+	BIND_ENUM_CONSTANT(COLORS_GROUPS);
+	BIND_ENUM_CONSTANT(COLORS_LEVELS);
+
 	ClassDB::bind_method(D_METHOD("build", "mesh"), &Terrain3DClusterMesh::build);
 	ClassDB::bind_method(D_METHOD("clear"), &Terrain3DClusterMesh::clear);
 	ClassDB::bind_method(D_METHOD("is_built"), &Terrain3DClusterMesh::is_built);
@@ -460,6 +572,8 @@ void Terrain3DClusterMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_level_triangle_count", "level"), &Terrain3DClusterMesh::get_level_triangle_count);
 	ClassDB::bind_method(D_METHOD("get_triangle_count", "cluster_ids"), &Terrain3DClusterMesh::get_triangle_count);
 	ClassDB::bind_method(D_METHOD("select_clusters", "error"), &Terrain3DClusterMesh::select_clusters);
+	ClassDB::bind_method(D_METHOD("select_clusters_from", "camera_position", "error_per_distance"), &Terrain3DClusterMesh::select_clusters_from);
+	ClassDB::bind_method(D_METHOD("create_debug_mesh", "cluster_ids", "colors"), &Terrain3DClusterMesh::create_debug_mesh, DEFVAL(COLORS_CLUSTERS));
 
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "data", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_data", "get_data");
 }
