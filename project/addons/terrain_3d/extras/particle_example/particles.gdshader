@@ -66,6 +66,7 @@ uniform vec2 _region_locations[MAX_REGIONS];
 uniform highp sampler2DArray _height_maps : repeat_disable;
 uniform highp sampler2DArray _control_maps : repeat_disable;
 uniform highp sampler2DArray _color_maps : repeat_disable;
+uniform bool _color_map_enabled = true;
 
 // Takes in world space XZ (UV) coordinates
 // Returns ivec3 with:
@@ -256,10 +257,10 @@ void start() {
 	// Read color map
 	highp vec4 c[4];
 	#define COLOR_MAP vec4(1., 1., 1., 0.5)
-	c[0] = index[0].z >= 0 ? texelFetch(_color_maps, index[0], 0) : COLOR_MAP; // 0 (0,1)
-	c[1] = index[1].z >= 0 ? texelFetch(_color_maps, index[1], 0) : COLOR_MAP; // 1 (1,1)
-	c[2] = index[2].z >= 0 ? texelFetch(_color_maps, index[2], 0) : COLOR_MAP; // 2 (1,0)
-	c[3] = index[3].z >= 0 ? texelFetch(_color_maps, index[3], 0) : COLOR_MAP; // 3 (0,0)
+	c[0] = _color_map_enabled && index[0].z >= 0 ? texelFetch(_color_maps, index[0], 0) : COLOR_MAP; // 0 (0,1)
+	c[1] = _color_map_enabled && index[1].z >= 0 ? texelFetch(_color_maps, index[1], 0) : COLOR_MAP; // 1 (1,1)
+	c[2] = _color_map_enabled && index[2].z >= 0 ? texelFetch(_color_maps, index[2], 0) : COLOR_MAP; // 2 (1,0)
+	c[3] = _color_map_enabled && index[3].z >= 0 ? texelFetch(_color_maps, index[3], 0) : COLOR_MAP; // 3 (0,0)
 	vec4 color_map =
 		c[0] * weights[0] +
 		c[1] * weights[1] +

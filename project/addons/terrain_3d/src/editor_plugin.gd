@@ -235,6 +235,8 @@ func _forward_3d_gui_input(p_viewport_camera: Camera3D, p_event: InputEvent) -> 
 		return AFTER_GUI_INPUT_PASS
 
 	if p_event is InputEventMouseButton and _input_mode > 0:
+		if p_event.is_pressed() and terrain.dev_mode == Terrain3D.READ_ONLY:
+			return AFTER_GUI_INPUT_PASS
 		if p_event.is_pressed():
 			# If picking
 			if ui.is_picking():

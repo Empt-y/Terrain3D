@@ -560,6 +560,20 @@ Terrain3D::Terrain3D() {
 	}
 }
 
+void Terrain3D::set_dev_mode(const DevMode p_mode) {
+	SET_IF_DIFF(_dev_mode, CLAMP(p_mode, NORMAL, READ_ONLY));
+	LOG(INFO, "Setting development mode: ", _dev_mode);
+}
+
+// Color maps are still edited and saved. They're only left out of VRAM and rendering.
+void Terrain3D::set_color_map_enabled(const bool p_enabled) {
+	SET_IF_DIFF(_color_map_enabled, p_enabled);
+	LOG(INFO, "Setting color map enabled: ", p_enabled);
+	if (_initialized && _data) {
+		_data->update_maps(TYPE_COLOR);
+	}
+}
+
 void Terrain3D::set_debug_level(const DebugLevel p_level) {
 	SET_IF_DIFF(debug_level, CLAMP(p_level, ERROR, EXTREME));
 	LOG(INFO, "Setting debug level: ", debug_level);
@@ -1566,6 +1580,9 @@ void Terrain3D::_validate_property(PropertyInfo &p_property) const {
 }
 
 void Terrain3D::_bind_methods() {
+	BIND_ENUM_CONSTANT(NORMAL);
+	BIND_ENUM_CONSTANT(READ_ONLY);
+
 	BIND_ENUM_CONSTANT(ERROR);
 	BIND_ENUM_CONSTANT(INFO);
 	BIND_ENUM_CONSTANT(DEBUG);
@@ -1592,6 +1609,10 @@ void Terrain3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_version"), &Terrain3D::get_version);
 	ClassDB::bind_method(D_METHOD("set_debug_level", "level"), &Terrain3D::set_debug_level);
 	ClassDB::bind_method(D_METHOD("get_debug_level"), &Terrain3D::get_debug_level);
+	ClassDB::bind_method(D_METHOD("set_dev_mode", "mode"), &Terrain3D::set_dev_mode);
+	ClassDB::bind_method(D_METHOD("get_dev_mode"), &Terrain3D::get_dev_mode);
+	ClassDB::bind_method(D_METHOD("set_color_map_enabled", "enabled"), &Terrain3D::set_color_map_enabled);
+	ClassDB::bind_method(D_METHOD("get_color_map_enabled"), &Terrain3D::get_color_map_enabled);
 	ClassDB::bind_method(D_METHOD("set_data_directory", "directory"), &Terrain3D::set_data_directory);
 	ClassDB::bind_method(D_METHOD("get_data_directory"), &Terrain3D::get_data_directory);
 
@@ -1783,6 +1804,7 @@ void Terrain3D::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "version", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_READ_ONLY), "", "get_version");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_level", PROPERTY_HINT_ENUM, "Errors,Info,Debug,Extreme"), "set_debug_level", "get_debug_level");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "dev_mode", PROPERTY_HINT_ENUM, "Normal,Read Only"), "set_dev_mode", "get_dev_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "data_directory", PROPERTY_HINT_DIR), "set_data_directory", "get_data_directory");
 
 	// Object references
@@ -1854,6 +1876,7 @@ void Terrain3D::_bind_methods() {
 	ADD_GROUP("Rendering", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mouse_layer", PROPERTY_HINT_RANGE, "21, 32"), "set_mouse_layer", "get_mouse_layer");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "free_editor_textures"), "set_free_editor_textures", "get_free_editor_textures");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "color_map_enabled"), "set_color_map_enabled", "get_color_map_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "instancer_mode", PROPERTY_HINT_ENUM, "Disabled,Normal"), "set_instancer_mode", "get_instancer_mode");
 
 	ADD_GROUP("Overlays", "show_");

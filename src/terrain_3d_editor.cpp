@@ -996,6 +996,10 @@ void Terrain3DEditor::set_operation(const Operation p_operation) {
 // Called on mouse click
 void Terrain3DEditor::start_operation(const Vector3 &p_global_position) {
 	IS_DATA_INIT_MESG("Terrain isn't initialized", VOID);
+	if (_terrain->is_read_only()) {
+		LOG(WARN, "Terrain3D is in read only mode. Change dev_mode to edit");
+		return;
+	}
 	// In case mouse-up was intercepted (by a modal dialog, focus change, or a raycast miss, etc...)
 	stop_operation();
 	LOG(INFO, "Setting up undo snapshot");
@@ -1011,6 +1015,9 @@ void Terrain3DEditor::start_operation(const Vector3 &p_global_position) {
 // Called on mouse movement with left mouse button down
 void Terrain3DEditor::operate(const Vector3 &p_global_position, const real_t p_camera_direction) {
 	IS_DATA_INIT_MESG("Terrain isn't initialized", VOID);
+	if (_terrain->is_read_only()) {
+		return;
+	}
 	if (!_is_operating) {
 		LOG(ERROR, "Run start_operation() before operating");
 		return;

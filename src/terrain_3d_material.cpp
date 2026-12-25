@@ -728,7 +728,7 @@ void Terrain3DMaterial::_update_uniforms(const RID &p_material, const uint32_t p
 		if (data->get_region_count() > 0) {
 			RS->material_set_param(p_material, "_height_maps", data->get_height_maps_rid());
 			RS->material_set_param(p_material, "_control_maps", data->get_control_maps_rid());
-			RS->material_set_param(p_material, "_color_maps", data->get_color_maps_rid());
+			RS->material_set_param(p_material, "_color_maps", _terrain->get_color_map_enabled() ? data->get_color_maps_rid() : _generated_dummy.get_rid());
 			LOG(EXTREME, "Height map RID: ", data->get_height_maps_rid());
 			LOG(EXTREME, "Control map RID: ", data->get_control_maps_rid());
 			LOG(EXTREME, "Color map RID: ", data->get_color_maps_rid());
@@ -739,6 +739,8 @@ void Terrain3DMaterial::_update_uniforms(const RID &p_material, const uint32_t p
 			RS->material_set_param(p_material, "_color_maps", _generated_dummy.get_rid());
 		}
 	}
+
+	RS->material_set_param(p_material, "_color_map_enabled", _terrain->get_color_map_enabled());
 
 	real_t spacing = _terrain->get_vertex_spacing();
 	LOG(EXTREME, "Setting vertex spacing in material: ", spacing);

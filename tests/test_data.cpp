@@ -337,6 +337,28 @@ void test_intersection(Terrain3D *p_terrain, Terrain3DData *p_data) {
 	EXPECT_EQ(p_terrain->get_intersection(peak + Vector3(0.f, 400.f, 0.f), Vector3(1.f, 0.f, 0.f)), V3_MAX);
 }
 
+// Disabling color maps frees their textures, but keeps the data and accepts edits
+void test_color_map_enabled(Terrain3D *p_terrain, Terrain3DData *p_data) {
+	const Vector3 pos(20.f * SPACING, 0.f, 96.f * SPACING);
+	EXPECT_TRUE(p_terrain->get_color_map_enabled());
+	EXPECT_EQ(p_data->get_color_maps().size(), p_data->get_region_count());
+	EXPECT_TRUE(p_data->get_color_maps_rid().is_valid());
+
+	p_terrain->set_color_map_enabled(false);
+	EXPECT_EQ(p_data->get_color_maps().size(), 0);
+	EXPECT_FALSE(p_data->get_color_maps_rid().is_valid());
+	EXPECT_EQ(p_data->get_height_maps().size(), p_data->get_region_count());
+	p_data->set_color(pos, Color(1.f, 0.f, 0.f, 1.f));
+	p_data->update_maps(TYPE_COLOR, false);
+	p_data->update_maps(TYPE_MAX, true, true);
+	EXPECT_FALSE(p_data->get_color_maps_rid().is_valid());
+
+	p_terrain->set_color_map_enabled(true);
+	EXPECT_EQ(p_data->get_color_maps().size(), p_data->get_region_count());
+	EXPECT_TRUE(p_data->get_color_maps_rid().is_valid());
+	EXPECT_NEAR(p_data->get_color(pos).g, 0.f, .01f);
+}
+
 } // namespace
 
 void test_data(Terrain3D *p_terrain) {
@@ -349,5 +371,6 @@ void test_data(Terrain3D *p_terrain) {
 	test_import(terrain, data);
 	test_change_region_size(terrain, data);
 	test_intersection(terrain, data);
+	test_color_map_enabled(terrain, data);
 	free_test_terrain(terrain);
 }

@@ -21,6 +21,11 @@ class Terrain3D : public Node3D {
 	CLASS_NAME();
 
 public: // Constants
+	enum DevMode {
+		NORMAL, // Everything can be edited
+		READ_ONLY, // Tools can't change the terrain. Scripts still can
+	};
+
 	enum DebugLevel {
 		MESG = -2, // Always print except in release builds
 		WARN = -1, // Always print except in release builds
@@ -48,6 +53,8 @@ public: // Constants
 private:
 	String _version = "1.2.0-dev";
 	String _data_directory;
+	DevMode _dev_mode = NORMAL;
+	bool _color_map_enabled = true;
 	bool _is_inside_world = false;
 	bool _initialized = false;
 	uint8_t _warnings = 0u;
@@ -171,6 +178,9 @@ public:
 	String get_version() const { return _version; }
 	void set_debug_level(const DebugLevel p_level);
 	DebugLevel get_debug_level() const { return debug_level; }
+	void set_dev_mode(const DevMode p_mode);
+	DevMode get_dev_mode() const { return _dev_mode; }
+	bool is_read_only() const { return _dev_mode == READ_ONLY; }
 	void set_data_directory(String p_dir);
 	String get_data_directory() const { return _data ? _data_directory : ""; }
 
@@ -295,6 +305,8 @@ public:
 	void set_mouse_layer(const uint32_t p_layer);
 	uint32_t get_mouse_layer() const { return _mouse_layer; }
 	void set_free_editor_textures(const bool p_enabled) { _free_editor_textures = p_enabled; }
+	void set_color_map_enabled(const bool p_enabled);
+	bool get_color_map_enabled() const { return _color_map_enabled; }
 	bool get_free_editor_textures() const { return _free_editor_textures; }
 	// Instance Collision Aliases
 	void set_instance_collision_mode(const InstanceCollisionMode p_mode) {
@@ -389,6 +401,7 @@ protected:
 	static void _bind_methods();
 };
 
+VARIANT_ENUM_CAST(Terrain3D::DevMode);
 VARIANT_ENUM_CAST(Terrain3D::DebugLevel);
 VARIANT_ENUM_CAST(Terrain3D::RegionSize);
 VARIANT_ENUM_CAST(Terrain3D::NavigationBakeMode);

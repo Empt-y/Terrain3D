@@ -696,8 +696,18 @@ void Terrain3DData::update_maps(const MapType p_map_type, const bool p_all_regio
 		emit_signal("control_maps_changed");
 	}
 
-	// Rebuild color maps if dirty
-	if (_generated_color_maps.is_dirty()) {
+	// Rebuild color maps if dirty, or drop them if disabled
+	const bool color_map_enabled = _terrain->get_color_map_enabled();
+	if (!color_map_enabled) {
+		if (!_color_maps.is_empty()) {
+			LOG(DEBUG, "Color maps are disabled, freeing texture array");
+			_color_maps.clear();
+			_generated_color_maps.clear();
+			any_changed = true;
+			LOG(DEBUG, "Emitting color_maps_changed");
+			emit_signal("color_maps_changed");
+		}
+	} else if (_generated_color_maps.is_dirty()) {
 		LOG(EXTREME, "Regenerating color texture array from regions");
 		_color_maps.clear();
 		for (const Vector2i &region_loc : _region_locations) {
@@ -736,14 +746,18 @@ void Terrain3DData::update_maps(const MapType p_map_type, const bool p_all_regio
 						emit_signal("control_maps_changed");
 						break;
 					case TYPE_COLOR:
-						_generated_color_maps.update(region->get_active_color_map(), region_id);
+						if (color_map_enabled) {
+							_generated_color_maps.update(region->get_active_color_map(), region_id);
+						}
 						LOG(DEBUG, "Emitting color_maps_changed");
 						emit_signal("color_maps_changed");
 						break;
 					default:
 						_generated_height_maps.update(region->get_height_map(), region_id);
 						_generated_control_maps.update(region->get_control_map(), region_id);
-						_generated_color_maps.update(region->get_active_color_map(), region_id);
+						if (color_map_enabled) {
+							_generated_color_maps.update(region->get_active_color_map(), region_id);
+						}
 						LOG(DEBUG, "Emitting height_maps_changed");
 						emit_signal("height_maps_changed");
 						LOG(DEBUG, "Emitting control_maps_changed");
