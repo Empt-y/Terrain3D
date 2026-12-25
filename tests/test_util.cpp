@@ -205,6 +205,40 @@ void test_images() {
 	}
 }
 
+void test_splat_to_control() {
+	Ref<Image> splat1 = Util::get_filled_image(Vector2i(4, 1), Color(0.f, 0.f, 0.f, 0.f), false, Image::FORMAT_RGBA8);
+	Ref<Image> splat2 = splat1->duplicate();
+	splat1->set_pixel(0, 0, Color(1.f, 0.f, 0.f, 0.f)); // One texture
+	splat1->set_pixel(1, 0, Color(.2f, .6f, .0f, 0.f)); // Two
+	splat1->set_pixel(2, 0, Color(.4f, 0.f, 0.f, .3f)); // Channels across maps that share a texture
+	splat2->set_pixel(2, 0, Color(0.f, .3f, 0.f, 0.f));
+	auto expect = [](const Ref<Image> &p_control, const int p_x, const uint32_t p_base, const uint32_t p_overlay, const real_t p_blend) {
+		const float control = p_control->get_pixel(p_x, 0).r;
+		EXPECT_EQ(int(get_base(control)), int(p_base));
+		EXPECT_EQ(int(get_overlay(control)), int(p_overlay));
+		EXPECT_NEAR(real_t(get_blend(control)), p_blend, 1.01f);
+		EXPECT_FALSE(is_auto(control));
+	};
+	Ref<Image> control = Util::splat_to_control(Array::make(splat1, splat2), PackedInt32Array({ 10, 11, -1, 31, -1, 31 }));
+	EXPECT_TRUE(control.is_valid());
+	if (control.is_valid()) {
+		expect(control, 0, 10, 10, 0.f);
+		expect(control, 1, 11, 10, 255.f * .25f);
+		expect(control, 2, 31, 10, 255.f * .4f);
+		EXPECT_TRUE(is_auto(float(control->get_pixel(3, 0).r)));
+	}
+	// Default ids, and a format without alpha, which reads as 1
+	Ref<Image> rgb = Util::get_filled_image(Vector2i(1, 1), Color(0.f, 0.f, .5f), false, Image::FORMAT_RGB8);
+	control = Util::splat_to_control(Array::make(rgb), PackedInt32Array());
+	EXPECT_TRUE(control.is_valid());
+	if (control.is_valid()) {
+		expect(control, 0, 2, 2, 0.f);
+	}
+	Terrain3DTests::ExpectErrors expect_errors;
+	EXPECT_TRUE(Util::splat_to_control(Array(), PackedInt32Array()).is_null());
+	EXPECT_TRUE(Util::splat_to_control(Array::make(splat1, rgb), PackedInt32Array()).is_null());
+}
+
 } // namespace
 
 void test_util(Terrain3D *p_terrain) {
@@ -213,4 +247,5 @@ void test_util(Terrain3D *p_terrain) {
 	test_interpolation();
 	test_file_names();
 	test_images();
+	test_splat_to_control();
 }

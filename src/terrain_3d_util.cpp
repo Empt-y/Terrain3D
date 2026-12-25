@@ -538,6 +538,97 @@ void Terrain3DUtil::benchmark(Terrain3D *p_terrain) {
 	}
 }
 
+/* Converts splat maps to a control map that can be imported. Control maps hold two textures and a
+ * blend value per pixel, so the two strongest textures are kept.
+ *	p_splat_maps - Up to 8 images of the same size, each with the weights of 4 textures in RGBA. Alpha
+ *		is ignored in formats without it.
+ *	p_texture_ids - The texture id of each channel, or -1 for unused. Missing entries are unused. If
+ *		empty, channels are numbered in order.
+ * Pixels without any weight use the autoshader.
+ */
+Ref<Image> Terrain3DUtil::splat_to_control(const TypedArray<Image> &p_splat_maps, const PackedInt32Array &p_texture_ids) {
+	const int max_textures = Terrain3DAssets::MAX_TEXTURES;
+	const int map_count = p_splat_maps.size();
+	if (map_count == 0 || map_count * 4 > max_textures) {
+		LOG(ERROR, "Expected 1-", max_textures / 4, " splat maps, received ", map_count);
+		return Ref<Image>();
+	}
+	Vector<Ref<Image>> maps;
+	for (int i = 0; i < map_count; i++) {
+		Ref<Image> map = p_splat_maps[i];
+		if (map.is_null() || map->is_empty()) {
+			LOG(ERROR, "Splat map ", i, " is empty");
+			return Ref<Image>();
+		}
+		if (map->is_compressed()) {
+			map = map->duplicate();
+			map->decompress();
+		}
+		if (i > 0 && map->get_size() != maps[0]->get_size()) {
+			LOG(ERROR, "Splat map ", i, " is ", map->get_size(), ", but the first is ", maps[0]->get_size());
+			return Ref<Image>();
+		}
+		maps.push_back(map);
+	}
+
+	// Texture id per channel
+	int ids[Terrain3DAssets::MAX_TEXTURES];
+	for (int i = 0; i < map_count * 4; i++) {
+		ids[i] = p_texture_ids.is_empty() ? i : (i < p_texture_ids.size() ? p_texture_ids[i] : -1);
+		if (ids[i] < -1 || ids[i] >= max_textures) {
+			LOG(ERROR, "Texture id ", ids[i], " for channel ", i, " is out of range. Ignoring channel");
+			ids[i] = -1;
+		}
+		const Image::Format format = maps[i / 4]->get_format();
+		if (i % 4 == 3 && (format == Image::FORMAT_L8 || format == Image::FORMAT_R8 || format == Image::FORMAT_RG8 ||
+								  format == Image::FORMAT_RGB8 || format == Image::FORMAT_RGB565 || format == Image::FORMAT_RF ||
+								  format == Image::FORMAT_RGF || format == Image::FORMAT_RGBF || format == Image::FORMAT_RH ||
+								  format == Image::FORMAT_RGH || format == Image::FORMAT_RGBH || format == Image::FORMAT_RGBE9995)) {
+			ids[i] = -1;
+		}
+	}
+
+	const Vector2i size = maps[0]->get_size();
+	Ref<Image> control = Image::create_empty(size.x, size.y, false, FORMAT[TYPE_CONTROL]);
+	for (int y = 0; y < size.y; y++) {
+		for (int x = 0; x < size.x; x++) {
+			// Sum channels that share a texture
+			float weights[Terrain3DAssets::MAX_TEXTURES] = {};
+			for (int m = 0; m < map_count; m++) {
+				const Color weight = maps[m]->get_pixel(x, y);
+				for (int c = 0; c < 4; c++) {
+					if (ids[m * 4 + c] >= 0) {
+						weights[ids[m * 4 + c]] += weight[c];
+					}
+				}
+			}
+			int base = 0;
+			int overlay = -1;
+			for (int i = 1; i < max_textures; i++) {
+				if (weights[i] > weights[base]) {
+					overlay = base;
+					base = i;
+				} else if (overlay < 0 || weights[i] > weights[overlay]) {
+					overlay = i;
+				}
+			}
+			const float min_weight = 1.f / 255.f; // Smaller weights are noise
+			Color pixel = COLOR_CONTROL;
+			if (weights[base] >= min_weight) {
+				uint32_t blend = 0;
+				if (weights[overlay] >= min_weight) {
+					blend = uint32_t(Math::round(255.f * weights[overlay] / (weights[base] + weights[overlay])));
+				} else {
+					overlay = base;
+				}
+				pixel = Color(as_float(enc_base(base) | enc_overlay(overlay) | enc_blend(blend)), 0.f, 0.f, 1.f);
+			}
+			control->set_pixel(x, y, pixel);
+		}
+	}
+	return control;
+}
+
 ///////////////////////////
 // Protected Functions
 ///////////////////////////
@@ -576,4 +667,5 @@ void Terrain3DUtil::_bind_methods() {
 	ClassDB::bind_static_method("Terrain3DUtil", D_METHOD("load_image", "file_name", "cache_mode", "r16_height_range", "r16_size"), &Terrain3DUtil::load_image, DEFVAL(ResourceLoader::CACHE_MODE_IGNORE), DEFVAL(Vector2(0.f, 255.f)), DEFVAL(V2I_ZERO));
 	ClassDB::bind_static_method("Terrain3DUtil", D_METHOD("pack_image", "src_rgb", "src_a", "src_ao", "invert_green", "invert_alpha", "normalize_alpha", "alpha_channel", "ao_channel"), &Terrain3DUtil::pack_image, DEFVAL(false), DEFVAL(false), DEFVAL(false), DEFVAL(0), DEFVAL(0));
 	ClassDB::bind_static_method("Terrain3DUtil", D_METHOD("luminance_to_height", "src_rgb"), &Terrain3DUtil::luminance_to_height);
+	ClassDB::bind_static_method("Terrain3DUtil", D_METHOD("splat_to_control", "splat_maps", "texture_ids"), &Terrain3DUtil::splat_to_control, DEFVAL(PackedInt32Array()));
 }

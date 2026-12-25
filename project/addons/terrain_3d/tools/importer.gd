@@ -13,6 +13,8 @@ func reset_settings() -> void:
 	height_file_name = ""
 	control_file_name = ""
 	color_file_name = ""
+	splat_map_file_names = PackedStringArray()
+	splat_map_texture_ids = PackedInt32Array()
 	destination_directory = ""
 	import_position = Vector2i.ZERO
 	height_offset = 0.0
@@ -44,6 +46,10 @@ func update_heights() -> void:
 @export_global_file var control_file_name: String = ""
 ## Any RGB or RGBA format is fine; PNG or Webp are recommended.
 @export_global_file var color_file_name: String = ""
+## Up to 8 splat maps from other tools, converted into a control map. Each RGBA channel is the weight of one texture. Must be the same size as the other maps. Ignored if a control file is specified. The two strongest textures are kept per pixel.
+@export_global_file("*.png", "*.tga", "*.exr", "*.webp", "*.bmp", "*.jpg") var splat_map_file_names: PackedStringArray
+## The texture id for each splat map channel, in order. Use -1 for unused channels. If empty, channels are numbered from 0.
+@export var splat_map_texture_ids: PackedInt32Array
 ## The top left (-X, -Y) corner position of where to place the imported data. Positions are descaled and ignore the vertex_spacing setting.
 @export var import_position: Vector2i = Vector2i(0, 0) : set = set_import_position
 ## This scales the height of imported values.
@@ -76,6 +82,8 @@ func start_import() -> void:
 	for str: String in [ height_file_name, control_file_name, color_file_name]:
 		if not str.is_empty():
 			output_names += "\t" + str + "\n" 
+	for str: String in splat_map_file_names:
+		output_names += "\t" + str + "\n"
 	print(output_names)
 
 	var imported_images: Array[Image]
@@ -92,6 +100,15 @@ func start_import() -> void:
 		imported_images[Terrain3DRegion.TYPE_HEIGHT] = img
 	if control_file_name:
 		img = Terrain3DUtil.load_image(control_file_name, ResourceLoader.CACHE_MODE_IGNORE)
+		imported_images[Terrain3DRegion.TYPE_CONTROL] = img
+	elif splat_map_file_names:
+		var splat_maps: Array[Image]
+		for file_name: String in splat_map_file_names:
+			splat_maps.push_back(Terrain3DUtil.load_image(file_name, ResourceLoader.CACHE_MODE_IGNORE))
+		img = Terrain3DUtil.splat_to_control(splat_maps, splat_map_texture_ids)
+		if not img:
+			push_error("Terrain3DImporter: Couldn't convert splat maps. Import cancelled")
+			return
 		imported_images[Terrain3DRegion.TYPE_CONTROL] = img
 	if color_file_name:
 		img = Terrain3DUtil.load_image(color_file_name, ResourceLoader.CACHE_MODE_IGNORE)

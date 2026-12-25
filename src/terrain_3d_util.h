@@ -51,6 +51,7 @@ public:
 			const int p_alpha_channel = 0,
 			const int p_ao_channel = 0);
 	static Ref<Image> luminance_to_height(const Ref<Image> &p_src_rgb);
+	static Ref<Image> splat_to_control(const TypedArray<Image> &p_splat_maps, const PackedInt32Array &p_texture_ids);
 	static void benchmark(Terrain3D *p_terrain);
 
 protected:

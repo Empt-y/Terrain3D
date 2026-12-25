@@ -256,5 +256,14 @@
 				- [code skip-lint]ao_channel[/code] - The channel index (0-3: R,G,B,A) to use from src_ao for the ambient occlusion channel.
 			</description>
 		</method>
+		<method name="splat_to_control" qualifiers="static">
+			<return type="Image" />
+			<param index="0" name="splat_maps" type="Image[]" />
+			<param index="1" name="texture_ids" type="PackedInt32Array" default="PackedInt32Array()" />
+			<description>
+				Converts up to 8 splat maps of the same size into a control map for [method Terrain3DData.import_images]. Each RGBA channel is the weight of the texture at the same index in [code skip-lint]texture_ids[/code], or unused if that is -1 or missing. If the array is empty, channels are numbered in order.
+				Only the two strongest textures are kept per pixel. Pixels without any weight use the autoshader.
+			</description>
+		</method>
 	</methods>
 </class>
