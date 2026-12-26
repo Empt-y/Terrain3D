@@ -22,6 +22,7 @@ public: // Constants
 		DISABLED,
 		//PLACEHOLDER,
 		NORMAL,
+		PER_INSTANCE_LODS,
 	};
 
 private:
@@ -46,6 +47,46 @@ private:
 	};
 	HashMap<RID, MMInfo> _mm_info;
 
+	// In PER_INSTANCE_LODS mode, all instances of a mesh in a tile of cells are one batch, instead of the MMIs above. A
+	// compute shader sorts them into draws, one or two for each LOD. See Terrain3DInstanceLods
+	struct BatchCell {
+		PackedFloat32Array buffer; // As stored in a MultiMesh
+		AABB aabb;
+	};
+	struct BatchDraw {
+		RID mmi;
+		RID mm;
+		int lod = 0; // Or SHADOW_LOD_ID
+		RID mesh;
+		int surface_count = 0;
+		ShadowCasting shadows = SHADOWS_ON;
+		bool use_frustum = false;
+		real_t range_begin = 0.f;
+		real_t range_end = 0.f;
+		bool visible = true; // Any instances may be in range
+		bool skipped = false; // Off screen, so not updated
+	};
+	struct Batch {
+		RID source; // MultiMesh with all instances, not drawn
+		int count = 0;
+		int capacity = 0; // Of each draw
+		HashMap<Vector2i, BatchCell> cells;
+		LocalVector<BatchDraw> draws;
+		AABB aabb;
+		AABB mesh_aabb;
+		Vector3 origin;
+	};
+	HashMap<Vector4i, Batch> _batches; // By (region_loc.x, region_loc.y, mesh_id, tile)
+	int _batch_cells = 64; // On each side of a tile, so whole regions. Smaller tiles need more draw calls, but can be culled better
+	bool _batches_changed = false;
+	bool _uses_gpu = false;
+	bool _frustum_culling = true;
+	Transform3D _last_camera;
+	Projection _last_projection;
+	Transform3D _last_sun;
+	bool _tracks_lights = false;
+	HashSet<uint64_t> _lights; // Instance ids of all in the scene
+
 	// MMI Updates tracked in a unique Set of <region_location, mesh_id>
 	// <V2I_MAX, -2> means destroy first, then update everything
 	// <V2I_MAX, -1> means update everything
@@ -61,11 +102,22 @@ private:
 	int _get_master_lod(const Ref<Terrain3DMeshAsset> &p_ma);
 	void _process_updates();
 	void _update_mmi_by_region(const Terrain3DRegion *p_region, const int p_mesh_id);
+	void _set_mmi_materials(const RID &p_mmi, const Ref<Terrain3DMeshAsset> &p_ma) const;
 	void _set_mmi_lod_ranges(RID p_mmi, const Ref<Terrain3DMeshAsset> &p_ma, const int p_lod);
 	void _update_vertex_spacing(const real_t p_vertex_spacing);
 	void _destroy_mmi_by_mesh(const int p_mesh_id);
 	void _destroy_mmi_by_location(const Vector2i &p_region_loc, const int p_mesh_id);
 	void _destroy_mmi_by_cell(const Vector2i &p_region_loc, const int p_mesh_id, const Vector2i p_cell, const int p_lod = INT32_MAX);
+	void _track_lights();
+	void _on_node_added(Node *p_node);
+	void _on_node_removed(Node *p_node);
+	void _set_uses_gpu(const bool p_enabled);
+	void _update_batches(const Terrain3DRegion *p_region, const int p_mesh_id, const Ref<Terrain3DMeshAsset> &p_ma);
+	void _update_batch(const Terrain3DRegion *p_region, const int p_mesh_id, const Ref<Terrain3DMeshAsset> &p_ma, const int p_tile, const LocalVector<Vector2i> &p_cells);
+	void _free_batch_draws(Batch &p_batch);
+	void _destroy_batch(const Vector4i &p_key);
+	void _destroy_batches(const Vector2i &p_region_loc, const int p_mesh_id);
+	void _update_batch_lods();
 	void _backup_region(const Ref<Terrain3DRegion> &p_region);
 	RID _create_multimesh(const int p_mesh_id, const int p_lod, const TypedArray<Transform3D> &p_xforms = TypedArray<Transform3D>(), const PackedColorArray &p_colors = PackedColorArray());
 	void _set_multimesh_mesh(const RID &p_mm, const Ref<Mesh> &p_mesh, const TypedArray<Transform3D> &p_xforms);
@@ -77,7 +129,7 @@ private:
 
 public:
 	Terrain3DInstancer() {}
-	~Terrain3DInstancer() { destroy(); }
+	~Terrain3DInstancer();
 
 	void initialize(Terrain3D *p_terrain);
 	void destroy();
@@ -89,6 +141,14 @@ public:
 	void set_mode(const InstancerMode p_mode);
 	InstancerMode get_mode() const { return _mode; }
 	bool is_enabled() const { return _mode != DISABLED; }
+	// In PER_INSTANCE_LODS mode, don't draw instances off screen, or shadows that can't reach it. Other cameras than Terrain3D's won't see those either
+	void set_frustum_culling(const bool p_enabled);
+	bool get_frustum_culling() const { return _frustum_culling; }
+	// Batches have this many cells on each side
+	void set_batch_cells(const int p_cells);
+	int get_batch_cells() const { return _batch_cells; }
+	// What was drawn last frame in PER_INSTANCE_LODS mode, for testing. Waits for the GPU, so is slow
+	TypedArray<Dictionary> read_batch(const Vector2i &p_region_loc, const int p_mesh_id) const;
 
 	void add_instances(const Vector3 &p_global_position, const Dictionary &p_params);
 	void remove_instances(const Vector3 &p_global_position, const Dictionary &p_params);

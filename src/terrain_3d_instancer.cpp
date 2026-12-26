@@ -4,12 +4,43 @@
 #include "constants.h"
 #include "godot_compat.h"
 #include "logger.h"
+#include "terrain_3d_instance_lods.h"
 #include "terrain_3d_region.h"
 #include "terrain_3d_util.h"
 
 ///////////////////////////
 // Private Functions
 ///////////////////////////
+
+namespace {
+
+// Returns the instances as stored in a MultiMesh with colors
+PackedFloat32Array _make_buffer(const TypedArray<Transform3D> &p_xforms, const PackedColorArray &p_colors, const AABB &p_mesh_aabb, AABB &r_aabb) {
+	const int count = p_xforms.size();
+	PackedFloat32Array buffer;
+	buffer.resize(count * 16);
+	float *w = buffer.ptrw();
+	for (int i = 0; i < count; i++) {
+		const Transform3D t = p_xforms[i];
+		const AABB xaabb = t.xform(p_mesh_aabb);
+		r_aabb = (i == 0) ? xaabb : r_aabb.merge(xaabb);
+		const Color c = (i < p_colors.size()) ? p_colors[i] : Color(1.f, 1.f, 1.f, 1.f);
+		float *d = w + i * 16;
+		for (int row = 0; row < 3; row++) {
+			d[row * 4] = t.basis.rows[row][0];
+			d[row * 4 + 1] = t.basis.rows[row][1];
+			d[row * 4 + 2] = t.basis.rows[row][2];
+			d[row * 4 + 3] = t.origin[row];
+		}
+		d[12] = c.r;
+		d[13] = c.g;
+		d[14] = c.b;
+		d[15] = c.a;
+	}
+	return buffer;
+}
+
+} // namespace
 
 // Creates MMIs based on Multimesh data stored in Terrain3DRegions
 void Terrain3DInstancer::_process_updates() {
@@ -135,6 +166,11 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 		return;
 	}
 
+	if (_uses_gpu) {
+		_update_batches(p_region, p_mesh_id, ma);
+		return;
+	}
+
 	// Process cells
 	Dictionary cell_inst_dict = mesh_inst_dict[p_mesh_id];
 	Array cell_locations = cell_inst_dict.keys();
@@ -199,13 +235,7 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 			}
 
 			// Always update MMI propertiess
-			if (ma->is_highlighted()) {
-				RS->instance_geometry_set_material_override(mmi, ma->get_highlight_material().is_valid() ? ma->get_highlight_material()->get_rid() : RID());
-				RS->instance_geometry_set_material_overlay(mmi, RID());
-			} else {
-				RS->instance_geometry_set_material_override(mmi, ma->get_material_override().is_valid() ? ma->get_material_override()->get_rid() : RID());
-				RS->instance_geometry_set_material_overlay(mmi, ma->get_material_overlay().is_valid() ? ma->get_material_overlay()->get_rid() : RID());
-			}
+			_set_mmi_materials(mmi, ma);
 			RS->instance_geometry_set_cast_shadows_setting(mmi, ma->get_lod_cast_shadows(lod));
 			RS->instance_set_layer_mask(mmi, ma->get_visibility_layers());
 			_set_mmi_lod_ranges(mmi, ma, lod);
@@ -303,6 +333,16 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 	}
 }
 
+void Terrain3DInstancer::_set_mmi_materials(const RID &p_mmi, const Ref<Terrain3DMeshAsset> &p_ma) const {
+	if (p_ma->is_highlighted()) {
+		RS->instance_geometry_set_material_override(p_mmi, p_ma->get_highlight_material().is_valid() ? p_ma->get_highlight_material()->get_rid() : RID());
+		RS->instance_geometry_set_material_overlay(p_mmi, RID());
+	} else {
+		RS->instance_geometry_set_material_override(p_mmi, p_ma->get_material_override().is_valid() ? p_ma->get_material_override()->get_rid() : RID());
+		RS->instance_geometry_set_material_overlay(p_mmi, p_ma->get_material_overlay().is_valid() ? p_ma->get_material_overlay()->get_rid() : RID());
+	}
+}
+
 void Terrain3DInstancer::_set_mmi_lod_ranges(RID p_mmi, const Ref<Terrain3DMeshAsset> &p_ma, const int p_lod) {
 	if (!p_mmi.is_valid() || p_ma.is_null()) {
 		return;
@@ -389,6 +429,7 @@ void Terrain3DInstancer::_destroy_mmi_by_mesh(const int p_mesh_id) {
 
 void Terrain3DInstancer::_destroy_mmi_by_location(const Vector2i &p_region_loc, const int p_mesh_id) {
 	LOG(DEBUG, "Deleting all MMIs in region: ", p_region_loc, " for mesh_id: ", p_mesh_id);
+	_destroy_batches(p_region_loc, p_mesh_id);
 	// Identify cells with matching mesh_id
 	HashSet<Vector2i> cells;
 	if (_mmi_rids.has(p_region_loc)) {
@@ -469,6 +510,398 @@ void Terrain3DInstancer::_destroy_mmi_by_cell(const Vector2i &p_region_loc, cons
 	}
 }
 
+void Terrain3DInstancer::_track_lights() {
+	SceneTree *tree = _terrain->get_tree();
+	if (_tracks_lights || !tree) {
+		return;
+	}
+	_tracks_lights = true;
+	_lights.clear();
+	tree->connect("node_added", callable_mp(this, &Terrain3DInstancer::_on_node_added));
+	tree->connect("node_removed", callable_mp(this, &Terrain3DInstancer::_on_node_removed));
+	const TypedArray<Node> nodes = cast_to<Node>(tree->get_root())->find_children("*", "Light3D", true, false);
+	for (int i = 0; i < nodes.size(); i++) {
+		_on_node_added(cast_to<Node>(nodes[i]));
+	}
+}
+
+void Terrain3DInstancer::_on_node_added(Node *p_node) {
+	if (cast_to<Light3D>(p_node)) {
+		_lights.insert(p_node->get_instance_id());
+	}
+}
+
+void Terrain3DInstancer::_on_node_removed(Node *p_node) {
+	if (cast_to<Light3D>(p_node)) {
+		_lights.erase(p_node->get_instance_id());
+	}
+}
+
+void Terrain3DInstancer::_set_uses_gpu(const bool p_enabled) {
+	if (_uses_gpu == p_enabled) {
+		return;
+	}
+	_uses_gpu = p_enabled;
+	const Callable update = callable_mp(this, &Terrain3DInstancer::_update_batch_lods);
+	if (_uses_gpu) {
+		Terrain3DInstanceLods::acquire();
+		RS->connect("frame_pre_draw", update);
+	} else {
+		RS->disconnect("frame_pre_draw", update);
+		Terrain3DInstanceLods::release();
+	}
+}
+
+// Groups the cells of a mesh in a region into tiles, and updates the batch of each
+void Terrain3DInstancer::_update_batches(const Terrain3DRegion *p_region, const int p_mesh_id, const Ref<Terrain3DMeshAsset> &p_ma) {
+	const Vector2i region_loc = p_region->get_location();
+	HashMap<int, LocalVector<Vector2i>> tiles;
+	const Dictionary cell_inst_dict = p_region->get_instances()[p_mesh_id];
+	const Array cell_locations = cell_inst_dict.keys();
+	for (const Vector2i cell : cell_locations) {
+		const Array triple = cell_inst_dict[cell];
+		if (triple.size() < 3) {
+			LOG(WARN, "Triple is empty for region, ", region_loc, ", cell ", cell);
+			continue;
+		}
+		if (!TypedArray<Transform3D>(triple[0]).is_empty()) {
+			tiles[cell.x / _batch_cells + cell.y / _batch_cells * 256].push_back(cell);
+		}
+	}
+	LocalVector<Vector4i> unused;
+	for (const KeyValue<Vector4i, Batch> &entry : _batches) {
+		const Vector4i &key = entry.key;
+		if (key.x == region_loc.x && key.y == region_loc.y && key.z == p_mesh_id && !tiles.has(key.w)) {
+			unused.push_back(key);
+		}
+	}
+	for (const Vector4i &key : unused) {
+		_destroy_batch(key);
+	}
+	for (const KeyValue<int, LocalVector<Vector2i>> &entry : tiles) {
+		_update_batch(p_region, p_mesh_id, p_ma, entry.key, entry.value);
+	}
+}
+
+void Terrain3DInstancer::_update_batch(const Terrain3DRegion *p_region, const int p_mesh_id, const Ref<Terrain3DMeshAsset> &p_ma, const int p_tile, const LocalVector<Vector2i> &p_cells) {
+	const Vector2i region_loc = p_region->get_location();
+	const Vector4i key(region_loc.x, region_loc.y, p_mesh_id, p_tile);
+	const int master_lod = _get_master_lod(p_ma);
+	const Ref<Mesh> master_mesh = p_ma->get_mesh(master_lod);
+	if (master_mesh.is_null()) {
+		LOG(ERROR, "Mesh is null for LOD ", master_lod);
+		_destroy_batch(key);
+		return;
+	}
+	Batch &batch = _batches[key];
+	_batches_changed = true;
+	const AABB mesh_aabb = master_mesh->get_aabb();
+	bool changed = batch.mesh_aabb != mesh_aabb;
+	if (changed) {
+		batch.cells.clear();
+		batch.mesh_aabb = mesh_aabb;
+	}
+
+	// Convert only the cells that changed
+	Dictionary cell_inst_dict = p_region->get_instances()[p_mesh_id];
+	LocalVector<Vector2i> removed;
+	for (const KeyValue<Vector2i, BatchCell> &entry : batch.cells) {
+		if (p_cells.find(entry.key) < 0) {
+			removed.push_back(entry.key);
+		}
+	}
+	for (const Vector2i &cell : p_cells) {
+		Array triple = cell_inst_dict[cell];
+		if (bool(triple[2]) || !batch.cells.has(cell)) {
+			BatchCell &data = batch.cells[cell];
+			data.buffer = _make_buffer(triple[0], triple[1], mesh_aabb, data.aabb);
+			triple[2] = false;
+			changed = true;
+		}
+	}
+	for (const Vector2i &cell : removed) {
+		changed = batch.cells.erase(cell) || changed;
+	}
+
+	// Join the cells
+	if (changed) {
+		int64_t size = 0;
+		for (const KeyValue<Vector2i, BatchCell> &entry : batch.cells) {
+			size += entry.value.buffer.size();
+		}
+		PackedFloat32Array buffer;
+		buffer.resize(size);
+		float *w = buffer.ptrw();
+		bool is_first = true;
+		for (const KeyValue<Vector2i, BatchCell> &entry : batch.cells) {
+			memcpy(w, entry.value.buffer.ptr(), entry.value.buffer.size() * sizeof(float));
+			w += entry.value.buffer.size();
+			batch.aabb = is_first ? entry.value.aabb : batch.aabb.merge(entry.value.aabb);
+			is_first = false;
+		}
+		const int count = int(size / 16);
+		p_ma->update_instance_count(count - batch.count);
+		batch.count = count;
+		if (batch.source.is_valid()) {
+			RS->free_rid(batch.source);
+		}
+		batch.source = RS->multimesh_create();
+		RS->multimesh_allocate_data(batch.source, count, RenderingServer::MULTIMESH_TRANSFORM_3D, true, false, false);
+		RS->multimesh_set_buffer(batch.source, buffer);
+	}
+
+	// List the draws needed
+	LocalVector<BatchDraw> draws;
+	auto add_draw = [&](const int p_lod, const ShadowCasting p_shadows, const bool p_use_frustum) {
+		const bool is_impostor = p_lod == Terrain3DMeshAsset::SHADOW_LOD_ID;
+		const Ref<Mesh> mesh = p_ma->get_mesh(is_impostor ? p_ma->get_shadow_impostor() : p_lod);
+		if (mesh.is_null() || mesh->get_surface_count() == 0) {
+			LOG(ERROR, "Mesh is null or empty for LOD ", p_lod);
+			return;
+		}
+		BatchDraw draw;
+		draw.lod = p_lod;
+		draw.mesh = mesh->get_rid();
+		draw.surface_count = mesh->get_surface_count();
+		draw.shadows = p_shadows;
+		draw.use_frustum = p_use_frustum;
+		draw.range_begin = is_impostor ? 0.f : p_ma->get_lod_range_begin(p_lod);
+		draw.range_end = is_impostor ? p_ma->get_lod_range_begin(p_ma->get_shadow_impostor()) : p_ma->get_lod_range_end(p_lod);
+		draws.push_back(draw);
+	};
+	const bool shadows_only = p_ma->get_cast_shadows() == SHADOWS_ONLY;
+	for (int lod = 0; lod <= p_ma->get_last_lod(); lod++) {
+		if (shadows_only && (lod > p_ma->get_last_shadow_lod() || lod < p_ma->get_shadow_impostor())) {
+			continue;
+		}
+		const ShadowCasting shadows = p_ma->get_lod_cast_shadows(lod);
+		if (_frustum_culling && shadows != SHADOWS_ONLY) {
+			add_draw(lod, SHADOWS_OFF, true);
+			if (shadows != SHADOWS_OFF) {
+				add_draw(lod, SHADOWS_ONLY, false); // Separate, as what is off screen can still cast a shadow on it
+			}
+		} else {
+			add_draw(lod, shadows, false);
+		}
+	}
+	if (p_ma->get_shadow_impostor() > 0 && p_ma->get_cast_shadows() != SHADOWS_OFF) {
+		add_draw(Terrain3DMeshAsset::SHADOW_LOD_ID, SHADOWS_ONLY, false);
+	}
+
+	// Recreate them only if necessary. Leave some space, so painting doesn't always need new buffers
+	bool recreate = batch.count > batch.capacity || batch.count < batch.capacity / 4 || draws.size() != batch.draws.size();
+	for (uint32_t i = 0; i < draws.size() && !recreate; i++) {
+		const BatchDraw &a = draws[i];
+		const BatchDraw &b = batch.draws[i];
+		recreate = a.lod != b.lod || a.mesh != b.mesh || a.surface_count != b.surface_count || a.use_frustum != b.use_frustum;
+	}
+	if (recreate) {
+		_free_batch_draws(batch);
+		batch.capacity = batch.draws.is_empty() && batch.capacity == 0 ? batch.count : batch.count + batch.count / 4;
+		for (BatchDraw &draw : draws) {
+			draw.mm = RS->multimesh_create();
+			RS->multimesh_allocate_data(draw.mm, batch.capacity, RenderingServer::MULTIMESH_TRANSFORM_3D, true, false, true);
+			RS->multimesh_set_mesh(draw.mm, draw.mesh);
+			draw.mmi = RS->instance_create2(draw.mm, _terrain->get_world_3d()->get_scenario());
+			// Godot would switch to the index buffer of the mesh's automatic LODs, but not change the index count of
+			// indirect draws, so prevent that
+			RS->instance_geometry_set_lod_bias(draw.mmi, 1e9f);
+		}
+	} else {
+		for (uint32_t i = 0; i < draws.size(); i++) {
+			draws[i].mm = batch.draws[i].mm;
+			draws[i].mmi = batch.draws[i].mmi;
+			draws[i].visible = batch.draws[i].visible;
+		}
+	}
+	batch.draws = draws;
+
+	const real_t region_width = p_region->get_region_size() * _terrain->get_vertex_spacing();
+	batch.origin = Vector3(region_loc.x * region_width, 0.f, region_loc.y * region_width);
+	for (const BatchDraw &draw : batch.draws) {
+		_set_mmi_materials(draw.mmi, p_ma);
+		RS->instance_geometry_set_cast_shadows_setting(draw.mmi, draw.shadows);
+		RS->instance_set_layer_mask(draw.mmi, p_ma->get_visibility_layers());
+		RS->instance_set_transform(draw.mmi, Transform3D(Basis(), batch.origin));
+		RS->multimesh_set_custom_aabb(draw.mm, batch.aabb);
+		RS->instance_set_custom_aabb(draw.mmi, batch.aabb);
+	}
+}
+
+void Terrain3DInstancer::_free_batch_draws(Batch &p_batch) {
+	for (const BatchDraw &draw : p_batch.draws) {
+		RS->free_rid(draw.mmi);
+		Terrain3DInstanceLods::free_multimesh(draw.mm);
+	}
+	p_batch.draws.clear();
+}
+
+void Terrain3DInstancer::_destroy_batches(const Vector2i &p_region_loc, const int p_mesh_id) {
+	LocalVector<Vector4i> keys;
+	for (const KeyValue<Vector4i, Batch> &entry : _batches) {
+		if (entry.key.x == p_region_loc.x && entry.key.y == p_region_loc.y && entry.key.z == p_mesh_id) {
+			keys.push_back(entry.key);
+		}
+	}
+	for (const Vector4i &key : keys) {
+		_destroy_batch(key);
+	}
+}
+
+void Terrain3DInstancer::_destroy_batch(const Vector4i &p_key) {
+	Batch *batch = _batches.getptr(p_key);
+	if (!batch) {
+		return;
+	}
+	_free_batch_draws(*batch);
+	if (batch->source.is_valid()) {
+		RS->free_rid(batch->source);
+	}
+	Ref<Terrain3DMeshAsset> ma = _terrain->get_assets()->get_mesh_asset(p_key.z);
+	if (ma.is_valid()) {
+		ma->update_instance_count(-batch->count);
+	}
+	_batches.erase(p_key);
+}
+
+// Runs before each frame. Picks the LOD of every instance on the GPU
+void Terrain3DInstancer::_update_batch_lods() {
+	if (!_queued_updates.is_empty()) {
+		_process_updates(); // Or new batches would be missing for a frame
+	}
+	const Camera3D *camera = _terrain ? _terrain->get_camera() : nullptr;
+	if (_batches.is_empty() || !camera || !camera->is_inside_tree()) {
+		return;
+	}
+	const Transform3D camera_xform = camera->get_camera_transform();
+	const Projection projection = camera->get_camera_projection();
+
+	// Find the lights with shadows
+	_track_lights();
+	const Ref<World3D> world = _terrain->get_world_3d();
+	const DirectionalLight3D *sun = nullptr;
+	int sun_count = 0;
+	LocalVector<AABB> lamps;
+	Transform3D light_state; // Changes if any light does
+	for (const uint64_t &id : _lights) {
+		const Light3D *light = cast_to<Light3D>(ObjectDB::get_instance(id));
+		if (!light || !light->is_inside_tree() || !light->has_shadow() || !light->is_visible_in_tree() || light->get_world_3d() != world) {
+			continue;
+		}
+		if (const DirectionalLight3D *directional = cast_to<DirectionalLight3D>(light)) {
+			if (directional->get_sky_mode() != DirectionalLight3D::SKY_MODE_SKY_ONLY) {
+				sun = directional;
+				sun_count++;
+				light_state.basis = directional->get_global_basis();
+				light_state.origin += Vector3(directional->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE), directional->get_param(Light3D::PARAM_SIZE), 1.f);
+			}
+		} else {
+			lamps.push_back(light->get_global_transform().xform(light->get_aabb()));
+			light_state.origin += lamps[lamps.size() - 1].position + lamps[lamps.size() - 1].size;
+		}
+	}
+	if (!_batches_changed && camera_xform == _last_camera && projection == _last_projection && light_state == _last_sun) {
+		return;
+	}
+	_last_sun = light_state;
+	_batches_changed = false;
+	_last_camera = camera_xform;
+	_last_projection = projection;
+
+	// Godot's order is near, far, left, top, right, bottom
+	const TypedArray<Plane> frustum = camera->get_frustum();
+	const bool has_frustum = frustum.size() == 6;
+
+	// Planes in world space for each kind of draw. Those that shouldn't be used have no normal
+	Plane planes[2][4];
+	for (int i = 0; i < 4 && has_frustum; i++) {
+		planes[0][i] = frustum[i + 2];
+	}
+	// A shadow moves along the light's direction, so only planes it never gets closer to can leave out what casts it
+	const bool culls_shadows = has_frustum && sun_count == 1;
+	if (culls_shadows) {
+		const Vector3 direction = -sun->get_global_basis().get_column(2).normalized();
+		const real_t spread = Math::sin(Math::deg_to_rad(real_t(sun->get_param(Light3D::PARAM_SIZE)))); // For soft shadows
+		const Vector3 forward = -camera_xform.basis.get_column(2).normalized();
+		const real_t depth = forward.dot(camera_xform.origin);
+		const Plane candidates[6] = { planes[0][0], planes[0][1], planes[0][2], planes[0][3], Plane(-forward, -depth), Plane(forward, depth + sun->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE)) };
+		int used = 0;
+		for (int i = 0; i < 6 && used < 4; i++) {
+			if (candidates[i].normal.dot(direction) >= spread) {
+				planes[1][used++] = candidates[i];
+			}
+		}
+	}
+	TypedArray<RID> multimeshes;
+	LocalVector<Terrain3DInstanceLods::GpuParams> all_params;
+	for (KeyValue<Vector4i, Batch> &entry : _batches) {
+		Batch &batch = entry.value;
+		const Vector3 position = camera_xform.origin - batch.origin;
+		// Distances to the instances can only be within these
+		const Vector3 end = batch.aabb.get_end();
+		const Vector3 to_box = (batch.aabb.position - position).max(position - end).max(V3_ZERO);
+		const Vector3 to_corner = (position - batch.aabb.position).abs().max((position - end).abs());
+		const real_t nearest = to_box.length();
+		const real_t farthest = to_corner.length();
+
+		Terrain3DInstanceLods::GpuParams params = {};
+		const Vector3 mesh_center = batch.mesh_aabb.get_center();
+		for (int i = 0; i < 3; i++) {
+			params.camera[i] = float(position[i]);
+			params.mesh_center[i] = float(mesh_center[i]);
+		}
+		bool reaches_screen[2] = { true, true };
+		float frustums[2][4][4] = {};
+		const Vector3 half = batch.aabb.size * 0.5f;
+		for (int type = 0; type < 2; type++) {
+			for (int i = 0; i < 4; i++) {
+				const Plane &plane = planes[type][i];
+				const real_t d = plane.d - plane.normal.dot(batch.origin);
+				for (int axis = 0; axis < 3; axis++) {
+					frustums[type][i][axis] = float(plane.normal[axis]);
+				}
+				frustums[type][i][3] = float(d);
+				reaches_screen[type] = reaches_screen[type] && plane.normal.dot(batch.aabb.position + half) - d <= half.dot(plane.normal.abs());
+			}
+		}
+		bool is_near_lamp = false;
+		for (const AABB &lamp : lamps) {
+			is_near_lamp = is_near_lamp || lamp.intersects(AABB(batch.aabb.position + batch.origin, batch.aabb.size));
+		}
+		params.instance_count = batch.count;
+		params.mesh_radius = float(batch.mesh_aabb.size.length() * 0.5f);
+
+		for (BatchDraw &draw : batch.draws) {
+			const bool is_shadow = draw.shadows == SHADOWS_ONLY;
+			const bool culls = _frustum_culling && (is_shadow ? culls_shadows && !is_near_lamp : draw.use_frustum && has_frustum);
+			const bool visible = farthest >= draw.range_begin && (draw.range_end <= 0.f || nearest < draw.range_end) && !(is_shadow && culls && !reaches_screen[1]);
+			if (visible != draw.visible) {
+				draw.visible = visible;
+				RS->instance_set_visible(draw.mmi, visible);
+			}
+			draw.skipped = !is_shadow && culls && !reaches_screen[0];
+			if (!visible || draw.skipped) {
+				continue; // Godot also won't draw it
+			}
+			params.range_begin = float(draw.range_begin);
+			params.range_end = float(draw.range_end);
+			params.surface_count = draw.surface_count;
+			params.use_frustum = culls;
+			memcpy(params.frustum, frustums[is_shadow ? 1 : 0], sizeof(params.frustum));
+			multimeshes.push_back(batch.source);
+			multimeshes.push_back(draw.mm);
+			all_params.push_back(params);
+		}
+	}
+	if (all_params.is_empty()) {
+		return;
+	}
+	PackedByteArray bytes;
+	bytes.resize(all_params.size() * sizeof(Terrain3DInstanceLods::GpuParams));
+	memcpy(bytes.ptrw(), all_params.ptr(), bytes.size());
+	Terrain3DInstanceLods::dispatch(multimeshes, bytes);
+}
+
 void Terrain3DInstancer::_backup_region(const Ref<Terrain3DRegion> &p_region) {
 	if (p_region.is_null()) {
 		return;
@@ -499,38 +932,10 @@ RID Terrain3DInstancer::_create_multimesh(const int p_mesh_id, const int p_lod, 
 	// Fill the whole buffer in one call (one command for the RenderingServer instead of two per instance),
 	// and keep the count and AABB so they never have to be read back
 	const int count = p_xforms.size();
-	const AABB mesh_aabb = mesh->get_aabb();
 	MMInfo info;
 	info.count = count;
-	info.mesh_aabb = mesh_aabb;
-	PackedFloat32Array buffer;
-	buffer.resize(count * 16);
-	float *w = buffer.ptrw();
-	AABB aabb;
-	for (int i = 0; i < count; i++) {
-		const Transform3D t = p_xforms[i];
-		const AABB xaabb = t.xform(mesh_aabb);
-		aabb = (i == 0) ? xaabb : aabb.merge(xaabb);
-		const Color c = (i < p_colors.size()) ? p_colors[i] : Color(1.f, 1.f, 1.f, 1.f);
-		float *d = w + i * 16;
-		d[0] = t.basis.rows[0][0];
-		d[1] = t.basis.rows[0][1];
-		d[2] = t.basis.rows[0][2];
-		d[3] = t.origin.x;
-		d[4] = t.basis.rows[1][0];
-		d[5] = t.basis.rows[1][1];
-		d[6] = t.basis.rows[1][2];
-		d[7] = t.origin.y;
-		d[8] = t.basis.rows[2][0];
-		d[9] = t.basis.rows[2][1];
-		d[10] = t.basis.rows[2][2];
-		d[11] = t.origin.z;
-		d[12] = c.r;
-		d[13] = c.g;
-		d[14] = c.b;
-		d[15] = c.a;
-	}
-	info.aabb = aabb;
+	info.mesh_aabb = mesh->get_aabb();
+	const PackedFloat32Array buffer = _make_buffer(p_xforms, p_colors, info.mesh_aabb, info.aabb);
 	mm = RS->multimesh_create();
 	RS->multimesh_allocate_data(mm, count, RenderingServer::MULTIMESH_TRANSFORM_3D, true, false, false);
 	RS->multimesh_set_mesh(mm, mesh->get_rid());
@@ -620,6 +1025,11 @@ Array Terrain3DInstancer::_get_usable_height(const Vector3 &p_global_position, c
 // Public Functions
 ///////////////////////////
 
+Terrain3DInstancer::~Terrain3DInstancer() {
+	destroy();
+	_set_uses_gpu(false);
+}
+
 void Terrain3DInstancer::initialize(Terrain3D *p_terrain) {
 	if (p_terrain) {
 		_terrain = p_terrain;
@@ -636,6 +1046,13 @@ void Terrain3DInstancer::destroy() {
 	int mesh_count = _terrain->get_assets()->get_mesh_count();
 	for (int m = 0; m < mesh_count; m++) {
 		_destroy_mmi_by_mesh(m);
+	}
+	LocalVector<Vector4i> keys; // Of regions or meshes that were removed
+	for (const KeyValue<Vector4i, Batch> &entry : _batches) {
+		keys.push_back(entry.key);
+	}
+	for (const Vector4i &key : keys) {
+		_destroy_batch(key);
 	}
 	_mm_info.clear();
 }
@@ -674,9 +1091,16 @@ void Terrain3DInstancer::clear_by_region(const Ref<Terrain3DRegion> &p_region, c
 void Terrain3DInstancer::set_mode(const InstancerMode p_mode) {
 	LOG(INFO, "Setting instancer mode: ", p_mode);
 	if (p_mode != _mode) {
+		destroy(); // While it's known how they were made
 		_mode = p_mode;
+		const bool wants_gpu = _mode == PER_INSTANCE_LODS;
+		if (wants_gpu && !Terrain3DInstanceLods::is_supported()) {
+			LOG(WARN, "Per-instance LODs need the Forward+ or Mobile renderer. Picking LODs per cell instead");
+		}
+		_set_uses_gpu(wants_gpu && Terrain3DInstanceLods::is_supported());
 		switch (_mode) {
 			case NORMAL:
+			case PER_INSTANCE_LODS:
 				update_mmis(-1, V2I_MAX, true);
 				break;
 			//case PLACEHOLDER:
@@ -686,6 +1110,36 @@ void Terrain3DInstancer::set_mode(const InstancerMode p_mode) {
 				break;
 		}
 	}
+}
+
+void Terrain3DInstancer::set_frustum_culling(const bool p_enabled) {
+	SET_IF_DIFF(_frustum_culling, p_enabled);
+	LOG(INFO, "Setting frustum culling: ", p_enabled);
+	update_mmis();
+}
+
+void Terrain3DInstancer::set_batch_cells(const int p_cells) {
+	SET_IF_DIFF(_batch_cells, CLAMP(p_cells, 1, 64));
+	LOG(INFO, "Setting batch cells: ", _batch_cells);
+	update_mmis(-1, V2I_MAX, true);
+}
+
+TypedArray<Dictionary> Terrain3DInstancer::read_batch(const Vector2i &p_region_loc, const int p_mesh_id) const {
+	TypedArray<Dictionary> result;
+	for (const KeyValue<Vector4i, Batch> &entry : _batches) {
+		if (entry.key.x != p_region_loc.x || entry.key.y != p_region_loc.y || entry.key.z != p_mesh_id) {
+			continue;
+		}
+		for (const BatchDraw &draw : entry.value.draws) {
+			Dictionary d;
+			d["lod"] = draw.lod;
+			d["shadows"] = draw.shadows;
+			d["visible"] = draw.visible && !draw.skipped;
+			d["buffer"] = draw.visible && !draw.skipped ? Terrain3DInstanceLods::read_drawn(draw.mm) : PackedFloat32Array();
+			result.push_back(d);
+		}
+	}
+	return result;
 }
 
 void Terrain3DInstancer::add_instances(const Vector3 &p_global_position, const Dictionary &p_params) {
@@ -1433,6 +1887,7 @@ void Terrain3DInstancer::update_mmis(const int p_mesh_id, const Vector2i &p_regi
 
 void Terrain3DInstancer::_bind_methods() {
 	BIND_ENUM_CONSTANT(NORMAL);
+	BIND_ENUM_CONSTANT(PER_INSTANCE_LODS);
 	//BIND_ENUM_CONSTANT(PLACEHOLDER);
 	BIND_ENUM_CONSTANT(DISABLED);
 
@@ -1442,6 +1897,11 @@ void Terrain3DInstancer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_mode", "mode"), &Terrain3DInstancer::set_mode);
 	ClassDB::bind_method(D_METHOD("get_mode"), &Terrain3DInstancer::get_mode);
 	ClassDB::bind_method(D_METHOD("is_enabled"), &Terrain3DInstancer::is_enabled);
+	ClassDB::bind_method(D_METHOD("set_frustum_culling", "enabled"), &Terrain3DInstancer::set_frustum_culling);
+	ClassDB::bind_method(D_METHOD("get_frustum_culling"), &Terrain3DInstancer::get_frustum_culling);
+	ClassDB::bind_method(D_METHOD("set_batch_cells", "cells"), &Terrain3DInstancer::set_batch_cells);
+	ClassDB::bind_method(D_METHOD("get_batch_cells"), &Terrain3DInstancer::get_batch_cells);
+	ClassDB::bind_method(D_METHOD("read_batch", "region_location", "mesh_id"), &Terrain3DInstancer::read_batch);
 	ClassDB::bind_method(D_METHOD("add_instances", "global_position", "params"), &Terrain3DInstancer::add_instances);
 	ClassDB::bind_method(D_METHOD("remove_instances", "global_position", "params"), &Terrain3DInstancer::remove_instances);
 	ClassDB::bind_method(D_METHOD("add_multimesh", "mesh_id", "multimesh", "transform", "update"), &Terrain3DInstancer::add_multimesh, DEFVAL(Transform3D()), DEFVAL(true));
@@ -1453,5 +1913,7 @@ void Terrain3DInstancer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("update_mmis", "mesh_id", "region_location", "rebuild_all"), &Terrain3DInstancer::update_mmis, DEFVAL(-1), DEFVAL(V2I_MAX), DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("swap_ids", "src_id", "dest_id"), &Terrain3DInstancer::swap_ids);
 
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Disabled,Normal"), "set_mode", "get_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Disabled,Normal,Per-Instance LODs"), "set_mode", "get_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "frustum_culling"), "set_frustum_culling", "get_frustum_culling");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "batch_cells", PROPERTY_HINT_RANGE, "1,64"), "set_batch_cells", "get_batch_cells");
 }
