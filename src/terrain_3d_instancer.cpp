@@ -510,30 +510,37 @@ void Terrain3DInstancer::_destroy_mmi_by_cell(const Vector2i &p_region_loc, cons
 	}
 }
 
-void Terrain3DInstancer::_track_lights() {
+void Terrain3DInstancer::_track_nodes() {
 	SceneTree *tree = _terrain->get_tree();
-	if (_tracks_lights || !tree) {
+	if (_tracks_nodes || !tree) {
 		return;
 	}
-	_tracks_lights = true;
+	_tracks_nodes = true;
 	_lights.clear();
+	_probes.clear();
 	tree->connect("node_added", callable_mp(this, &Terrain3DInstancer::_on_node_added));
 	tree->connect("node_removed", callable_mp(this, &Terrain3DInstancer::_on_node_removed));
-	const TypedArray<Node> nodes = cast_to<Node>(tree->get_root())->find_children("*", "Light3D", true, false);
-	for (int i = 0; i < nodes.size(); i++) {
-		_on_node_added(cast_to<Node>(nodes[i]));
+	for (const char *type : { "Light3D", "ReflectionProbe" }) {
+		const TypedArray<Node> nodes = cast_to<Node>(tree->get_root())->find_children("*", type, true, false);
+		for (int i = 0; i < nodes.size(); i++) {
+			_on_node_added(cast_to<Node>(nodes[i]));
+		}
 	}
 }
 
 void Terrain3DInstancer::_on_node_added(Node *p_node) {
 	if (cast_to<Light3D>(p_node)) {
 		_lights.insert(p_node->get_instance_id());
+	} else if (cast_to<ReflectionProbe>(p_node)) {
+		_probes[p_node->get_instance_id()] = ProbeState();
 	}
 }
 
 void Terrain3DInstancer::_on_node_removed(Node *p_node) {
 	if (cast_to<Light3D>(p_node)) {
 		_lights.erase(p_node->get_instance_id());
+	} else if (cast_to<ReflectionProbe>(p_node)) {
+		_probes.erase(p_node->get_instance_id());
 	}
 }
 
@@ -548,6 +555,7 @@ void Terrain3DInstancer::_set_uses_gpu(const bool p_enabled) {
 		RS->connect("frame_pre_draw", update);
 	} else {
 		RS->disconnect("frame_pre_draw", update);
+		_free_mesh_levels(false);
 		Terrain3DInstanceLods::release();
 	}
 }
@@ -555,6 +563,8 @@ void Terrain3DInstancer::_set_uses_gpu(const bool p_enabled) {
 // Groups the cells of a mesh in a region into tiles, and updates the batch of each
 void Terrain3DInstancer::_update_batches(const Terrain3DRegion *p_region, const int p_mesh_id, const Ref<Terrain3DMeshAsset> &p_ma) {
 	const Vector2i region_loc = p_region->get_location();
+	_batch_plans[p_mesh_id].changed = true;
+	_batches_changed = true;
 	HashMap<int, LocalVector<Vector2i>> tiles;
 	const Dictionary cell_inst_dict = p_region->get_instances()[p_mesh_id];
 	const Array cell_locations = cell_inst_dict.keys();
@@ -650,90 +660,370 @@ void Terrain3DInstancer::_update_batch(const Terrain3DRegion *p_region, const in
 		RS->multimesh_set_buffer(batch.source, buffer);
 	}
 
-	// List the draws needed
-	LocalVector<BatchDraw> draws;
-	auto add_draw = [&](const int p_lod, const ShadowCasting p_shadows, const bool p_use_frustum) {
+	const real_t region_width = p_region->get_region_size() * _terrain->get_vertex_spacing();
+	const Vector3 origin(region_loc.x * region_width, 0.f, region_loc.y * region_width);
+	if (origin != batch.origin) {
+		batch.origin = origin;
+		for (const BatchDraw &draw : batch.draws) {
+			if (draw.mmi.is_valid()) {
+				RS->instance_set_transform(draw.mmi, Transform3D(Basis(), origin));
+			}
+		}
+	}
+	batch.needs_bounds = true;
+}
+
+void Terrain3DInstancer::_free_batch_draw(BatchDraw &p_draw) {
+	if (p_draw.mmi.is_valid()) {
+		RS->free_rid(p_draw.mmi);
+		Terrain3DInstanceLods::free_multimesh(p_draw.mm);
+		p_draw.mmi = RID();
+		p_draw.mm = RID();
+		p_draw.capacity = 0;
+	}
+}
+
+void Terrain3DInstancer::_free_mesh_levels(const bool p_unused_only) {
+	LocalVector<RID> keys;
+	for (const KeyValue<RID, MeshLevels> &entry : _mesh_levels) {
+		if (!p_unused_only || entry.value.mesh->get_reference_count() == 1) {
+			keys.push_back(entry.key);
+			for (const Terrain3DInstanceLods::MeshLevel &level : entry.value.levels) {
+				RS->free_rid(level.mesh);
+			}
+		}
+	}
+	for (const RID &key : keys) {
+		_mesh_levels.erase(key);
+	}
+}
+
+// Finds all cameras and reflection probes that can see the terrain, and what Godot needs to pick automatic LODs for them
+LocalVector<Terrain3DInstancer::Viewer> Terrain3DInstancer::_get_viewers(PackedVector2Array &r_lod_scales) {
+	LocalVector<Viewer> viewers;
+	const Ref<World3D> world = _terrain->get_world_3d();
+	auto add_camera = [&](const Camera3D *p_camera, Viewport *p_viewport) {
+		Viewer viewer;
+		const Transform3D xform = p_camera->get_camera_transform();
+		viewer.position = xform.origin;
+		viewer.layers = p_camera->get_cull_mask();
+		// Godot's order is near, far, left, top, right, bottom
+		const TypedArray<Plane> frustum = p_camera->get_frustum();
+		viewer.has_planes = frustum.size() == 6 && !p_viewport->is_using_xr(); // Each eye has its own
+		for (int i = 0; i < 4 && viewer.has_planes; i++) {
+			viewer.planes[0][i] = frustum[i + 2];
+		}
+		viewers.push_back(viewer);
+		const Ref<ViewportTexture> texture = p_viewport->get_texture();
+		const real_t width = texture.is_valid() ? MAX(real_t(texture->get_width()), 1.f) : 1.f;
+		const real_t pixels = p_viewport->get_debug_draw() == Viewport::DEBUG_DRAW_DISABLE_LOD ? 0.f : real_t(p_viewport->get_mesh_lod_threshold());
+		// The screen's width at a distance of 1, and thus the size there of what is small enough
+		r_lod_scales.push_back(Vector2(2.f / p_camera->get_camera_projection().columns[0][0] * pixels / width, p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL ? 1.f : 0.f));
+	};
+	const TypedArray<Node> nodes = _terrain->get_tree()->get_nodes_in_group("_viewports"); // All of them, added by Godot
+	for (int i = 0; i < nodes.size(); i++) {
+		Viewport *viewport = cast_to<Viewport>(nodes[i]);
+		if (!viewport || viewport->is_3d_disabled()) {
+			continue;
+		}
+		if (const SubViewport *sub_viewport = cast_to<SubViewport>(viewport)) {
+			const SubViewportContainer *container = cast_to<SubViewportContainer>(sub_viewport->get_parent());
+			if (sub_viewport->get_update_mode() == SubViewport::UPDATE_DISABLED || (container && !container->is_visible_in_tree() && sub_viewport->get_update_mode() != SubViewport::UPDATE_ALWAYS)) {
+				continue;
+			}
+		}
+		const Window *window = cast_to<Window>(viewport);
+		if (window && !window->is_visible()) {
+			continue;
+		}
+		const Camera3D *camera = viewport->get_camera_3d();
+		if (camera && camera->is_inside_tree() && viewport->find_world_3d() == world) {
+			add_camera(camera, viewport);
+		}
+	}
+	const Camera3D *camera = _terrain->get_camera();
+	if (viewers.is_empty() && camera && camera->is_inside_tree()) {
+		add_camera(camera, camera->get_viewport());
+	}
+
+	// Godot draws probes when they are first seen. Those that update once are done one after another, a side per frame
+	const uint32_t camera_count = viewers.size();
+	constexpr int FRAMES_PER_PROBE = 16;
+	LocalVector<Viewer> once;
+	for (KeyValue<uint64_t, ProbeState> &entry : _probes) {
+		const ReflectionProbe *probe = cast_to<ReflectionProbe>(ObjectDB::get_instance(entry.key));
+		if (!probe || !probe->is_inside_tree() || !probe->is_visible_in_tree() || probe->get_world_3d() != world) {
+			entry.value.settings.clear();
+			continue;
+		}
+		const Transform3D xform = probe->get_global_transform();
+		const AABB box = xform.xform(AABB(probe->get_size() * -0.5f, probe->get_size()));
+		const Vector3 half = box.size * 0.5f;
+		bool on_screen = false;
+		for (uint32_t i = 0; i < camera_count && !on_screen; i++) {
+			on_screen = true;
+			for (const Plane &plane : viewers[i].planes[0]) {
+				on_screen = on_screen && plane.distance_to(box.position + half) <= half.dot(plane.normal.abs());
+			}
+		}
+		Viewer viewer;
+		viewer.position = xform.xform(probe->get_origin_offset());
+		viewer.layers = probe->get_cull_mask();
+		const bool is_once = probe->get_update_mode() == ReflectionProbe::UPDATE_ONCE;
+		const Array settings = Array::make(xform, probe->get_size(), probe->get_origin_offset(), probe->get_cull_mask(), is_once, probe->get_max_distance(), probe->are_shadows_enabled());
+		if (settings != entry.value.settings) {
+			entry.value.settings = settings;
+			entry.value.is_seen = false;
+		}
+		if (!is_once) {
+			if (on_screen) {
+				viewers.push_back(viewer);
+			}
+			continue;
+		}
+		if (on_screen && !entry.value.is_seen) {
+			entry.value.is_seen = true;
+			_probe_frames += FRAMES_PER_PROBE;
+		}
+		if (entry.value.is_seen) {
+			once.push_back(viewer);
+		}
+	}
+	if (_probe_frames > 0) {
+		_probe_frames--;
+		for (const Viewer &viewer : once) {
+			viewers.push_back(viewer);
+		}
+	}
+	if (viewers.size() > Terrain3DInstanceLods::MAX_VIEWERS) {
+		viewers.resize(Terrain3DInstanceLods::MAX_VIEWERS);
+		for (Viewer &viewer : viewers) { // At least don't leave out what the others see
+			viewer.has_planes = false;
+			viewer.layers = UINT32_MAX;
+			for (Plane &plane : viewer.planes[0]) {
+				plane = Plane();
+			}
+		}
+	}
+	return viewers;
+}
+
+// Returns how far away an automatic LOD of a mesh is used by Godot, or infinity. With many cameras, the most detailed wins
+real_t Terrain3DInstancer::_get_level_distance(const real_t p_edge_length) const {
+	real_t distance = 0.f;
+	for (const Vector2 &scale : _lod_scales) {
+		if (scale.x <= 0.f) {
+			return INFINITY;
+		}
+		if (scale.y > 0.f) { // Orthogonal, so all have the same size
+			distance = p_edge_length > scale.x ? real_t(INFINITY) : distance;
+		} else {
+			distance = MAX(distance, p_edge_length / scale.x);
+		}
+	}
+	return distance;
+}
+
+void Terrain3DInstancer::_plan_draws(BatchPlan &p_plan, const Ref<Terrain3DMeshAsset> &p_ma) {
+	constexpr int FADE_STEPS = 8;
+	p_plan.draws.clear();
+	p_plan.layers = p_ma->get_visibility_layers();
+	// Splits a range between the automatic LODs. Or if fading, uses only one
+	auto add_draws = [&](const int p_lod, const ShadowCasting p_shadows, const real_t p_begin, const real_t p_end, const int p_fade_step = 0, const real_t p_transparency = 0.f) {
 		const bool is_impostor = p_lod == Terrain3DMeshAsset::SHADOW_LOD_ID;
 		const Ref<Mesh> mesh = p_ma->get_mesh(is_impostor ? p_ma->get_shadow_impostor() : p_lod);
 		if (mesh.is_null() || mesh->get_surface_count() == 0) {
 			LOG(ERROR, "Mesh is null or empty for LOD ", p_lod);
 			return;
 		}
-		BatchDraw draw;
-		draw.lod = p_lod;
-		draw.mesh = mesh->get_rid();
-		draw.surface_count = mesh->get_surface_count();
-		draw.shadows = p_shadows;
-		draw.use_frustum = p_use_frustum;
-		draw.range_begin = is_impostor ? 0.f : p_ma->get_lod_range_begin(p_lod);
-		draw.range_end = is_impostor ? p_ma->get_lod_range_begin(p_ma->get_shadow_impostor()) : p_ma->get_lod_range_end(p_lod);
-		draws.push_back(draw);
+		MeshLevels *cached = _mesh_levels.getptr(mesh->get_rid());
+		if (!cached) {
+			MeshLevels created;
+			created.mesh = mesh;
+			created.levels = Terrain3DInstanceLods::create_mesh_levels(mesh->get_rid(), mesh->get_surface_count());
+			_mesh_levels.insert(mesh->get_rid(), created);
+			cached = _mesh_levels.getptr(mesh->get_rid());
+		}
+		const LocalVector<Terrain3DInstanceLods::MeshLevel> &levels = cached->levels;
+		const real_t radius = mesh->get_aabb().size.length() * 0.5f; // Godot uses the distance to the AABB
+		auto get_start = [&](const uint32_t p_level) {
+			return p_level == 0 ? real_t(0.f) : (p_level > levels.size() ? real_t(INFINITY) : _get_level_distance(levels[p_level - 1].edge_length) + radius);
+		};
+		for (uint32_t level = 0; level <= levels.size(); level++) {
+			const real_t start = get_start(level);
+			const real_t next = get_start(level + 1);
+			if (p_fade_step != 0 && (p_begin < start || p_begin >= next)) {
+				continue;
+			}
+			BatchDraw draw;
+			draw.range_begin = p_fade_step != 0 ? p_begin : MAX(p_begin, start);
+			draw.range_end = p_fade_step != 0 || (p_end > 0.f && p_end <= next) ? p_end : (Math::is_inf(next) ? real_t(0.f) : next);
+			if (Math::is_inf(draw.range_begin) || (draw.range_end > 0.f && draw.range_begin >= draw.range_end)) {
+				continue;
+			}
+			draw.lod = p_lod;
+			draw.level = level;
+			draw.fade_step = p_fade_step;
+			draw.shadows = p_shadows;
+			draw.mesh = level == 0 ? mesh->get_rid() : levels[level - 1].mesh;
+			draw.surface_count = mesh->get_surface_count();
+			draw.transparency = p_transparency;
+			if (level > 0) {
+				for (int i = 0; i < draw.surface_count; i++) {
+					const Ref<Material> material = mesh->surface_get_material(i);
+					RS->mesh_surface_set_material(draw.mesh, i, material.is_valid() ? material->get_rid() : RID());
+				}
+			}
+			p_plan.draws.push_back(draw);
+		}
 	};
+	// Godot fades only in Forward+. A LOD fades in before its range and out after it, so another is always opaque
+	const real_t margin = RS->get_current_rendering_method() == "forward_plus" ? p_ma->get_fade_margin() : 0.f;
 	const bool shadows_only = p_ma->get_cast_shadows() == SHADOWS_ONLY;
 	for (int lod = 0; lod <= p_ma->get_last_lod(); lod++) {
 		if (shadows_only && (lod > p_ma->get_last_shadow_lod() || lod < p_ma->get_shadow_impostor())) {
 			continue;
 		}
 		const ShadowCasting shadows = p_ma->get_lod_cast_shadows(lod);
-		if (_frustum_culling && shadows != SHADOWS_ONLY) {
-			add_draw(lod, SHADOWS_OFF, true);
-			if (shadows != SHADOWS_OFF) {
-				add_draw(lod, SHADOWS_ONLY, false); // Separate, as what is off screen can still cast a shadow on it
-			}
-		} else {
-			add_draw(lod, shadows, false);
+		real_t begin = p_ma->get_lod_range_begin(lod);
+		const real_t end = p_ma->get_lod_range_end(lod);
+		if (shadows == SHADOWS_ONLY) {
+			add_draws(lod, SHADOWS_ONLY, begin, end);
+			continue;
 		}
+		if (_frustum_culling && shadows != SHADOWS_OFF) {
+			add_draws(lod, SHADOWS_ONLY, begin, end); // Separate, as what is off screen can still cast a shadow on it
+		}
+		if (margin > 0.f) {
+			const real_t step = 2.f * margin / FADE_STEPS;
+			for (int i = 0; i < FADE_STEPS; i++) {
+				const real_t alpha = Math::smoothstep(0.f, 1.f, (i + 0.5f) / FADE_STEPS);
+				if (begin - margin > 0.001f && begin - 2.f * margin + step * (i + 1) > 0.f) {
+					add_draws(lod, SHADOWS_OFF, MAX(begin - 2.f * margin + step * i, 0.f), begin - 2.f * margin + step * (i + 1), -i - 1, 1.f - alpha);
+				}
+				if (end > 0.f) {
+					add_draws(lod, SHADOWS_OFF, end + step * i, end + step * (i + 1), i + 1, alpha);
+				}
+			}
+			begin = begin - margin > 0.001f ? begin : 0.f;
+		}
+		add_draws(lod, _frustum_culling ? SHADOWS_OFF : shadows, begin, end);
 	}
 	if (p_ma->get_shadow_impostor() > 0 && p_ma->get_cast_shadows() != SHADOWS_OFF) {
-		add_draw(Terrain3DMeshAsset::SHADOW_LOD_ID, SHADOWS_ONLY, false);
-	}
-
-	// Recreate them only if necessary. Leave some space, so painting doesn't always need new buffers
-	bool recreate = batch.count > batch.capacity || batch.count < batch.capacity / 4 || draws.size() != batch.draws.size();
-	for (uint32_t i = 0; i < draws.size() && !recreate; i++) {
-		const BatchDraw &a = draws[i];
-		const BatchDraw &b = batch.draws[i];
-		recreate = a.lod != b.lod || a.mesh != b.mesh || a.surface_count != b.surface_count || a.use_frustum != b.use_frustum;
-	}
-	if (recreate) {
-		_free_batch_draws(batch);
-		batch.capacity = batch.draws.is_empty() && batch.capacity == 0 ? batch.count : batch.count + batch.count / 4;
-		for (BatchDraw &draw : draws) {
-			draw.mm = RS->multimesh_create();
-			RS->multimesh_allocate_data(draw.mm, batch.capacity, RenderingServer::MULTIMESH_TRANSFORM_3D, true, false, true);
-			RS->multimesh_set_mesh(draw.mm, draw.mesh);
-			draw.mmi = RS->instance_create2(draw.mm, _terrain->get_world_3d()->get_scenario());
-			// Godot would switch to the index buffer of the mesh's automatic LODs, but not change the index count of
-			// indirect draws, so prevent that
-			RS->instance_geometry_set_lod_bias(draw.mmi, 1e9f);
-		}
-	} else {
-		for (uint32_t i = 0; i < draws.size(); i++) {
-			draws[i].mm = batch.draws[i].mm;
-			draws[i].mmi = batch.draws[i].mmi;
-			draws[i].visible = batch.draws[i].visible;
-		}
-	}
-	batch.draws = draws;
-
-	const real_t region_width = p_region->get_region_size() * _terrain->get_vertex_spacing();
-	batch.origin = Vector3(region_loc.x * region_width, 0.f, region_loc.y * region_width);
-	for (const BatchDraw &draw : batch.draws) {
-		_set_mmi_materials(draw.mmi, p_ma);
-		RS->instance_geometry_set_cast_shadows_setting(draw.mmi, draw.shadows);
-		RS->instance_set_layer_mask(draw.mmi, p_ma->get_visibility_layers());
-		RS->instance_set_transform(draw.mmi, Transform3D(Basis(), batch.origin));
-		RS->multimesh_set_custom_aabb(draw.mm, batch.aabb);
-		RS->instance_set_custom_aabb(draw.mmi, batch.aabb);
+		add_draws(Terrain3DMeshAsset::SHADOW_LOD_ID, SHADOWS_ONLY, 0.f, p_ma->get_lod_range_begin(p_ma->get_shadow_impostor()));
 	}
 }
 
-void Terrain3DInstancer::_free_batch_draws(Batch &p_batch) {
-	for (const BatchDraw &draw : p_batch.draws) {
-		RS->free_rid(draw.mmi);
-		Terrain3DInstanceLods::free_multimesh(draw.mm);
+// Changes the draws of a batch to those in the plan, and keeps what it can
+void Terrain3DInstancer::_apply_plan(Batch &p_batch, const BatchPlan &p_plan, const Ref<Terrain3DMeshAsset> &p_ma) {
+	LocalVector<BatchDraw> draws;
+	draws = p_plan.draws;
+	for (BatchDraw &old : p_batch.draws) {
+		bool is_used = false;
+		for (BatchDraw &draw : draws) {
+			if (draw.is_same(old)) {
+				draw.mmi = old.mmi;
+				draw.mm = old.mm;
+				draw.capacity = old.capacity;
+				draw.aabb = old.aabb;
+				draw.visible = old.visible;
+				is_used = true;
+				break;
+			}
+		}
+		if (!is_used) {
+			_free_batch_draw(old);
+		}
 	}
-	p_batch.draws.clear();
+	p_batch.draws = draws;
+	p_batch.needs_bounds = true;
+	for (const BatchDraw &draw : p_batch.draws) {
+		if (draw.mmi.is_valid()) {
+			_set_mmi_materials(draw.mmi, p_ma);
+			RS->instance_set_layer_mask(draw.mmi, p_plan.layers);
+		}
+	}
+}
+
+constexpr real_t BOUNDS_SLACK = 8.f; // How far viewers can move until the bounds are updated
+
+// Finds how many instances may be in range of each draw, from the cells that are, to not keep larger buffers than needed.
+// Also finds the AABB of those cells, so Godot can better leave out draws, such as from the splits of the sun's shadow
+void Terrain3DInstancer::_update_bounds(Batch &p_batch, const BatchPlan &p_plan, const LocalVector<Viewer> &p_viewers, const Ref<Terrain3DMeshAsset> &p_ma) {
+	p_batch.needs_bounds = false;
+	auto get_distances = [&](const AABB &p_aabb) { // Nearest and farthest that an instance can be from the viewer nearest to it
+		Vector2 result(INFINITY, INFINITY);
+		for (const Viewer &viewer : p_viewers) {
+			if (viewer.layers & p_plan.layers) {
+				const Vector3 position = viewer.position - p_batch.origin;
+				const Vector3 end = p_aabb.get_end();
+				result.x = MIN(result.x, (p_aabb.position - position).max(position - end).max(V3_ZERO).length());
+				result.y = MIN(result.y, (position - p_aabb.position).abs().max((position - end).abs()).length());
+			}
+		}
+		return Vector2(result.x - BOUNDS_SLACK, result.y + BOUNDS_SLACK);
+	};
+	auto is_in_range = [](const BatchDraw &p_draw, const Vector2 &p_distances) {
+		return p_distances.y >= p_draw.range_begin && (p_draw.range_end <= 0.f || p_distances.x < p_draw.range_end);
+	};
+	LocalVector<AABB> aabbs;
+	aabbs.resize(p_batch.draws.size());
+	const Vector2 batch_distances = get_distances(p_batch.aabb);
+	bool any = false;
+	for (BatchDraw &draw : p_batch.draws) {
+		draw.bound = 0;
+		any = any || is_in_range(draw, batch_distances);
+	}
+	if (any && !Math::is_inf(batch_distances.x)) {
+		for (const KeyValue<Vector2i, BatchCell> &entry : p_batch.cells) {
+			const Vector2 distances = get_distances(entry.value.aabb);
+			for (uint32_t i = 0; i < p_batch.draws.size(); i++) {
+				BatchDraw &draw = p_batch.draws[i];
+				if (is_in_range(draw, distances)) {
+					aabbs[i] = draw.bound == 0 ? entry.value.aabb : aabbs[i].merge(entry.value.aabb);
+					draw.bound += int(entry.value.buffer.size() / 16);
+				}
+			}
+		}
+	}
+	for (uint32_t i = 0; i < p_batch.draws.size(); i++) {
+		BatchDraw &draw = p_batch.draws[i];
+		if (draw.bound == 0) {
+			if (draw.mmi.is_valid() && ++draw.unused_count > 4) {
+				_free_batch_draw(draw);
+			}
+			continue;
+		}
+		draw.unused_count = 0;
+		const bool resize = draw.bound > draw.capacity || draw.bound < draw.capacity / 4 - 16;
+		if (resize) {
+			const RID old = draw.mm;
+			draw.capacity = MIN(draw.bound + draw.bound / 4 + 16, MAX(p_batch.count, draw.bound));
+			draw.mm = RS->multimesh_create();
+			RS->multimesh_allocate_data(draw.mm, draw.capacity, RenderingServer::MULTIMESH_TRANSFORM_3D, true, false, true);
+			RS->multimesh_set_mesh(draw.mm, draw.mesh);
+			if (draw.mmi.is_valid()) {
+				RS->instance_set_base(draw.mmi, draw.mm);
+				Terrain3DInstanceLods::free_multimesh(old);
+			} else {
+				draw.mmi = RS->instance_create2(draw.mm, _terrain->get_world_3d()->get_scenario());
+				draw.visible = true;
+				// Godot would switch to the index buffer of the mesh's automatic LODs, but not change the index count of
+				// indirect draws, so prevent that
+				RS->instance_geometry_set_lod_bias(draw.mmi, 1e9f);
+				RS->instance_geometry_set_cast_shadows_setting(draw.mmi, draw.shadows);
+				RS->instance_geometry_set_transparency(draw.mmi, draw.transparency);
+				RS->instance_set_transform(draw.mmi, Transform3D(Basis(), p_batch.origin));
+				RS->instance_set_layer_mask(draw.mmi, p_plan.layers);
+				_set_mmi_materials(draw.mmi, p_ma);
+			}
+		}
+		if (resize || draw.aabb != aabbs[i]) {
+			draw.aabb = aabbs[i];
+			RS->multimesh_set_custom_aabb(draw.mm, draw.aabb);
+			RS->instance_set_custom_aabb(draw.mmi, draw.aabb);
+		}
+	}
 }
 
 void Terrain3DInstancer::_destroy_batches(const Vector2i &p_region_loc, const int p_mesh_id) {
@@ -753,7 +1043,9 @@ void Terrain3DInstancer::_destroy_batch(const Vector4i &p_key) {
 	if (!batch) {
 		return;
 	}
-	_free_batch_draws(*batch);
+	for (BatchDraw &draw : batch->draws) {
+		_free_batch_draw(draw);
+	}
 	if (batch->source.is_valid()) {
 		RS->free_rid(batch->source);
 	}
@@ -769,20 +1061,26 @@ void Terrain3DInstancer::_update_batch_lods() {
 	if (!_queued_updates.is_empty()) {
 		_process_updates(); // Or new batches would be missing for a frame
 	}
-	const Camera3D *camera = _terrain ? _terrain->get_camera() : nullptr;
-	if (_batches.is_empty() || !camera || !camera->is_inside_tree()) {
+	if (_batches.is_empty() || !_terrain || !_terrain->is_inside_tree()) {
 		return;
 	}
-	const Transform3D camera_xform = camera->get_camera_transform();
-	const Projection projection = camera->get_camera_projection();
+	_track_nodes();
+	PackedVector2Array lod_scales;
+	LocalVector<Viewer> viewers = _get_viewers(lod_scales);
+	if (viewers.is_empty()) {
+		return;
+	}
 
 	// Find the lights with shadows
-	_track_lights();
 	const Ref<World3D> world = _terrain->get_world_3d();
 	const DirectionalLight3D *sun = nullptr;
 	int sun_count = 0;
 	LocalVector<AABB> lamps;
-	Transform3D light_state; // Changes if any light does
+	const Vector3 reference = viewers[0].position; // Keeps numbers on the GPU small
+	Array state = Array::make(reference);
+	for (const Viewer &viewer : viewers) {
+		state.push_back(viewer.layers);
+	}
 	for (const uint64_t &id : _lights) {
 		const Light3D *light = cast_to<Light3D>(ObjectDB::get_instance(id));
 		if (!light || !light->is_inside_tree() || !light->has_shadow() || !light->is_visible_in_tree() || light->get_world_3d() != world) {
@@ -792,102 +1090,167 @@ void Terrain3DInstancer::_update_batch_lods() {
 			if (directional->get_sky_mode() != DirectionalLight3D::SKY_MODE_SKY_ONLY) {
 				sun = directional;
 				sun_count++;
-				light_state.basis = directional->get_global_basis();
-				light_state.origin += Vector3(directional->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE), directional->get_param(Light3D::PARAM_SIZE), 1.f);
 			}
 		} else {
 			lamps.push_back(light->get_global_transform().xform(light->get_aabb()));
-			light_state.origin += lamps[lamps.size() - 1].position + lamps[lamps.size() - 1].size;
+			state.push_back(lamps[lamps.size() - 1]);
 		}
 	}
-	if (!_batches_changed && camera_xform == _last_camera && projection == _last_projection && light_state == _last_sun) {
-		return;
-	}
-	_last_sun = light_state;
-	_batches_changed = false;
-	_last_camera = camera_xform;
-	_last_projection = projection;
+	state.push_back(sun_count);
+	const bool culls_shadows = _frustum_culling && sun_count == 1;
 
-	// Godot's order is near, far, left, top, right, bottom
-	const TypedArray<Plane> frustum = camera->get_frustum();
-	const bool has_frustum = frustum.size() == 6;
-
-	// Planes in world space for each kind of draw. Those that shouldn't be used have no normal
-	Plane planes[2][4];
-	for (int i = 0; i < 4 && has_frustum; i++) {
-		planes[0][i] = frustum[i + 2];
-	}
 	// A shadow moves along the light's direction, so only planes it never gets closer to can leave out what casts it
-	const bool culls_shadows = has_frustum && sun_count == 1;
 	if (culls_shadows) {
 		const Vector3 direction = -sun->get_global_basis().get_column(2).normalized();
 		const real_t spread = Math::sin(Math::deg_to_rad(real_t(sun->get_param(Light3D::PARAM_SIZE)))); // For soft shadows
-		const Vector3 forward = -camera_xform.basis.get_column(2).normalized();
-		const real_t depth = forward.dot(camera_xform.origin);
-		const Plane candidates[6] = { planes[0][0], planes[0][1], planes[0][2], planes[0][3], Plane(-forward, -depth), Plane(forward, depth + sun->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE)) };
-		int used = 0;
-		for (int i = 0; i < 6 && used < 4; i++) {
-			if (candidates[i].normal.dot(direction) >= spread) {
-				planes[1][used++] = candidates[i];
+		for (Viewer &viewer : viewers) {
+			if (!viewer.has_planes) {
+				continue;
+			}
+			int used = 0;
+			for (int i = 0; i < 4; i++) {
+				if (viewer.planes[0][i].normal.dot(direction) >= spread) {
+					viewer.planes[1][used++] = viewer.planes[0][i];
+				}
+			}
+			// Left and right point backward together, as do top and bottom
+			const Vector3 backward = (viewer.planes[0][0].normal + viewer.planes[0][1].normal + viewer.planes[0][2].normal + viewer.planes[0][3].normal).normalized();
+			if (used < 4 && backward.dot(direction) >= spread && backward.length_squared() > 0.5f) {
+				viewer.planes[1][used++] = Plane(backward, backward.dot(viewer.position));
+			}
+			if (used < 4 && -backward.dot(direction) >= spread && backward.length_squared() > 0.5f) {
+				viewer.planes[1][used++] = Plane(-backward, -backward.dot(viewer.position) + sun->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE));
 			}
 		}
 	}
+	PackedByteArray viewer_bytes;
+	viewer_bytes.resize(viewers.size() * sizeof(Terrain3DInstanceLods::GpuViewer));
+	viewer_bytes.fill(0);
+	Terrain3DInstanceLods::GpuViewer *gpu_viewers = reinterpret_cast<Terrain3DInstanceLods::GpuViewer *>(viewer_bytes.ptrw());
+	for (uint32_t v = 0; v < viewers.size(); v++) {
+		const Vector3 position = viewers[v].position - reference;
+		for (int axis = 0; axis < 3; axis++) {
+			gpu_viewers[v].position[axis] = float(position[axis]);
+		}
+		for (int type = 0; type < 2; type++) {
+			for (int i = 0; i < 4; i++) {
+				const Plane &plane = viewers[v].planes[type][i];
+				for (int axis = 0; axis < 3; axis++) {
+					gpu_viewers[v].planes[type][i][axis] = float(plane.normal[axis]);
+				}
+				gpu_viewers[v].planes[type][i][3] = float(plane.d - plane.normal.dot(reference));
+			}
+		}
+	}
+	const bool scales_changed = lod_scales != _lod_scales;
+	if (!_batches_changed && !scales_changed && viewer_bytes == _last_viewers && state == _last_state) {
+		return;
+	}
+	const bool plans_changed = _batches_changed || scales_changed;
+	_batches_changed = false;
+	_last_viewers = viewer_bytes;
+	_last_state = state;
+	_lod_scales = lod_scales;
+
+	const Ref<Terrain3DAssets> assets = _terrain->get_assets();
+	if (plans_changed) {
+		HashMap<int, bool> replanned;
+		for (KeyValue<Vector4i, Batch> &entry : _batches) {
+			const int mesh_id = entry.key.z;
+			const Ref<Terrain3DMeshAsset> ma = assets->get_mesh_asset(mesh_id);
+			BatchPlan &plan = _batch_plans[mesh_id];
+			if (ma.is_null()) {
+				continue;
+			}
+			if (!replanned.has(mesh_id)) {
+				replanned[mesh_id] = plan.changed || scales_changed;
+				if (replanned[mesh_id]) {
+					_plan_draws(plan, ma);
+					plan.changed = false;
+				}
+			}
+			if (replanned[mesh_id]) {
+				_apply_plan(entry.value, plan, ma);
+			}
+		}
+		_free_mesh_levels(true);
+	}
+	bool viewers_moved = viewers.size() != _bound_viewers.size();
+	for (uint32_t i = 0; i < viewers.size() && !viewers_moved; i++) {
+		viewers_moved = viewers[i].layers != _bound_viewers[i].layers || viewers[i].position.distance_to(_bound_viewers[i].position) >= BOUNDS_SLACK;
+	}
+	if (viewers_moved) {
+		_bound_viewers = viewers;
+	}
+
 	TypedArray<RID> multimeshes;
 	LocalVector<Terrain3DInstanceLods::GpuParams> all_params;
 	for (KeyValue<Vector4i, Batch> &entry : _batches) {
 		Batch &batch = entry.value;
-		const Vector3 position = camera_xform.origin - batch.origin;
-		// Distances to the instances can only be within these
-		const Vector3 end = batch.aabb.get_end();
-		const Vector3 to_box = (batch.aabb.position - position).max(position - end).max(V3_ZERO);
-		const Vector3 to_corner = (position - batch.aabb.position).abs().max((position - end).abs());
-		const real_t nearest = to_box.length();
-		const real_t farthest = to_corner.length();
-
+		const BatchPlan &plan = _batch_plans[entry.key.z];
+		if (viewers_moved || batch.needs_bounds) {
+			const Ref<Terrain3DMeshAsset> ma = assets->get_mesh_asset(entry.key.z);
+			if (ma.is_null()) {
+				continue;
+			}
+			_update_bounds(batch, plan, _bound_viewers, ma); // The viewers there, or the slack could be used twice
+		}
 		Terrain3DInstanceLods::GpuParams params = {};
 		const Vector3 mesh_center = batch.mesh_aabb.get_center();
+		const Vector3 origin = batch.origin - reference;
 		for (int i = 0; i < 3; i++) {
-			params.camera[i] = float(position[i]);
+			params.origin[i] = float(origin[i]);
 			params.mesh_center[i] = float(mesh_center[i]);
-		}
-		bool reaches_screen[2] = { true, true };
-		float frustums[2][4][4] = {};
-		const Vector3 half = batch.aabb.size * 0.5f;
-		for (int type = 0; type < 2; type++) {
-			for (int i = 0; i < 4; i++) {
-				const Plane &plane = planes[type][i];
-				const real_t d = plane.d - plane.normal.dot(batch.origin);
-				for (int axis = 0; axis < 3; axis++) {
-					frustums[type][i][axis] = float(plane.normal[axis]);
-				}
-				frustums[type][i][3] = float(d);
-				reaches_screen[type] = reaches_screen[type] && plane.normal.dot(batch.aabb.position + half) - d <= half.dot(plane.normal.abs());
-			}
-		}
-		bool is_near_lamp = false;
-		for (const AABB &lamp : lamps) {
-			is_near_lamp = is_near_lamp || lamp.intersects(AABB(batch.aabb.position + batch.origin, batch.aabb.size));
 		}
 		params.instance_count = batch.count;
 		params.mesh_radius = float(batch.mesh_aabb.size.length() * 0.5f);
+		for (uint32_t v = 0; v < viewers.size(); v++) {
+			params.viewer_mask |= viewers[v].layers & plan.layers ? 1u << v : 0u;
+		}
 
 		for (BatchDraw &draw : batch.draws) {
+			if (!draw.mmi.is_valid()) {
+				continue;
+			}
 			const bool is_shadow = draw.shadows == SHADOWS_ONLY;
-			const bool culls = _frustum_culling && (is_shadow ? culls_shadows && !is_near_lamp : draw.use_frustum && has_frustum);
-			const bool visible = farthest >= draw.range_begin && (draw.range_end <= 0.f || nearest < draw.range_end) && !(is_shadow && culls && !reaches_screen[1]);
+			const AABB aabb(draw.aabb.position + batch.origin, draw.aabb.size);
+			const Vector3 half = aabb.size * 0.5f;
+			const Vector3 center = aabb.position + half;
+			bool culls = _frustum_culling && (!is_shadow || culls_shadows);
+			for (const AABB &lamp : lamps) {
+				culls = culls && !(is_shadow && lamp.intersects(aabb));
+			}
+			real_t nearest = INFINITY;
+			real_t farthest = INFINITY;
+			bool is_seen = false;
+			for (uint32_t v = 0; v < viewers.size(); v++) {
+				if (!(params.viewer_mask & (1u << v))) {
+					continue;
+				}
+				const Vector3 offset = (viewers[v].position - center).abs();
+				nearest = MIN(nearest, (offset - half).max(V3_ZERO).length());
+				farthest = MIN(farthest, (offset + half).length());
+				bool inside = true;
+				for (const Plane &plane : viewers[v].planes[is_shadow ? 1 : 0]) {
+					inside = inside && (!culls || plane.normal.dot(center) - plane.d <= half.dot(plane.normal.abs()));
+				}
+				is_seen = is_seen || inside;
+			}
+			const bool in_range = draw.bound > 0 && params.viewer_mask != 0 && farthest >= draw.range_begin && (draw.range_end <= 0.f || nearest < draw.range_end);
+			const bool visible = in_range && (is_seen || !is_shadow);
 			if (visible != draw.visible) {
 				draw.visible = visible;
 				RS->instance_set_visible(draw.mmi, visible);
 			}
-			draw.skipped = !is_shadow && culls && !reaches_screen[0];
+			draw.skipped = !is_seen;
 			if (!visible || draw.skipped) {
 				continue; // Godot also won't draw it
 			}
 			params.range_begin = float(draw.range_begin);
 			params.range_end = float(draw.range_end);
 			params.surface_count = draw.surface_count;
-			params.use_frustum = culls;
-			memcpy(params.frustum, frustums[is_shadow ? 1 : 0], sizeof(params.frustum));
+			params.capacity = draw.capacity;
+			params.culling = culls ? (is_shadow ? 2 : 1) : 0;
 			multimeshes.push_back(batch.source);
 			multimeshes.push_back(draw.mm);
 			all_params.push_back(params);
@@ -899,7 +1262,7 @@ void Terrain3DInstancer::_update_batch_lods() {
 	PackedByteArray bytes;
 	bytes.resize(all_params.size() * sizeof(Terrain3DInstanceLods::GpuParams));
 	memcpy(bytes.ptrw(), all_params.ptr(), bytes.size());
-	Terrain3DInstanceLods::dispatch(multimeshes, bytes);
+	Terrain3DInstanceLods::dispatch(multimeshes, bytes, viewer_bytes);
 }
 
 void Terrain3DInstancer::_backup_region(const Ref<Terrain3DRegion> &p_region) {
@@ -1134,8 +1497,14 @@ TypedArray<Dictionary> Terrain3DInstancer::read_batch(const Vector2i &p_region_l
 			Dictionary d;
 			d["lod"] = draw.lod;
 			d["shadows"] = draw.shadows;
-			d["visible"] = draw.visible && !draw.skipped;
-			d["buffer"] = draw.visible && !draw.skipped ? Terrain3DInstanceLods::read_drawn(draw.mm) : PackedFloat32Array();
+			const bool is_drawn = draw.mmi.is_valid() && draw.visible && !draw.skipped;
+			d["level"] = draw.level;
+			d["fade_step"] = draw.fade_step;
+			d["transparency"] = draw.transparency;
+			d["range"] = Vector2(draw.range_begin, draw.range_end);
+			d["capacity"] = draw.capacity;
+			d["visible"] = is_drawn;
+			d["buffer"] = is_drawn ? Terrain3DInstanceLods::read_drawn(draw.mm) : PackedFloat32Array();
 			result.push_back(d);
 		}
 	}

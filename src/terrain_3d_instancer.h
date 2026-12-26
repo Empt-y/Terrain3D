@@ -4,6 +4,7 @@
 #define TERRAIN3D_INSTANCER_CLASS_H
 
 #include "constants.h"
+#include "terrain_3d_instance_lods.h"
 #include "terrain_3d_mesh_asset.h"
 #include "terrain_3d_region.h"
 
@@ -48,44 +49,82 @@ private:
 	HashMap<RID, MMInfo> _mm_info;
 
 	// In PER_INSTANCE_LODS mode, all instances of a mesh in a tile of cells are one batch, instead of the MMIs above. A
-	// compute shader sorts them into draws, one or two for each LOD. See Terrain3DInstanceLods
+	// compute shader sorts them into draws by distance. See Terrain3DInstanceLods
 	struct BatchCell {
 		PackedFloat32Array buffer; // As stored in a MultiMesh
 		AABB aabb;
 	};
+	// Draws all instances within a range of distances. Each LOD has some, for Godot's automatic LODs of its mesh, and
+	// for each step of transparency while it fades
 	struct BatchDraw {
-		RID mmi;
-		RID mm;
 		int lod = 0; // Or SHADOW_LOD_ID
+		int level = 0; // Of the automatic LODs, or 0 for the full mesh
+		int fade_step = 0; // From 1 when fading out, from -1 when fading in
+		ShadowCasting shadows = SHADOWS_ON;
 		RID mesh;
 		int surface_count = 0;
-		ShadowCasting shadows = SHADOWS_ON;
-		bool use_frustum = false;
 		real_t range_begin = 0.f;
-		real_t range_end = 0.f;
-		bool visible = true; // Any instances may be in range
+		real_t range_end = 0.f; // 0 is no limit
+		real_t transparency = 0.f;
+
+		// Not set in plans
+		RID mmi; // Only exists while instances may be in range
+		RID mm;
+		int capacity = 0;
+		int bound = 0; // Most instances that can be in range
+		int unused_count = 0;
+		AABB aabb; // Of cells that may be in range
+		bool visible = true;
 		bool skipped = false; // Off screen, so not updated
+
+		bool is_same(const BatchDraw &p_other) const {
+			return lod == p_other.lod && level == p_other.level && fade_step == p_other.fade_step && shadows == p_other.shadows && mesh == p_other.mesh && surface_count == p_other.surface_count;
+		}
 	};
 	struct Batch {
 		RID source; // MultiMesh with all instances, not drawn
 		int count = 0;
-		int capacity = 0; // Of each draw
 		HashMap<Vector2i, BatchCell> cells;
 		LocalVector<BatchDraw> draws;
 		AABB aabb;
 		AABB mesh_aabb;
 		Vector3 origin;
+		bool needs_bounds = true;
+	};
+	struct BatchPlan { // The draws that every batch of a mesh needs
+		LocalVector<BatchDraw> draws;
+		uint32_t layers = 0;
+		bool changed = true;
+	};
+	struct MeshLevels {
+		Ref<Mesh> mesh;
+		LocalVector<Terrain3DInstanceLods::MeshLevel> levels;
+	};
+	struct Viewer { // A camera or reflection probe
+		Vector3 position;
+		uint32_t layers = 0;
+		bool has_planes = false;
+		Plane planes[2][4]; // World space, see GpuViewer
+	};
+	struct ProbeState {
+		Array settings;
+		bool is_seen = false;
 	};
 	HashMap<Vector4i, Batch> _batches; // By (region_loc.x, region_loc.y, mesh_id, tile)
+	HashMap<int, BatchPlan> _batch_plans; // By mesh_id
+	HashMap<RID, MeshLevels> _mesh_levels; // By mesh
 	int _batch_cells = 64; // On each side of a tile, so whole regions. Smaller tiles need more draw calls, but can be culled better
 	bool _batches_changed = false;
 	bool _uses_gpu = false;
 	bool _frustum_culling = true;
-	Transform3D _last_camera;
-	Projection _last_projection;
-	Transform3D _last_sun;
-	bool _tracks_lights = false;
+	PackedByteArray _last_viewers;
+	Array _last_state; // What else the draws depend on
+	PackedVector2Array _lod_scales; // Of each camera, see _get_level_distance()
+	LocalVector<Viewer> _bound_viewers; // Where they were when the draws' bounds were found
+	bool _tracks_nodes = false;
 	HashSet<uint64_t> _lights; // Instance ids of all in the scene
+	HashMap<uint64_t, ProbeState> _probes;
+	int _probe_frames = 0; // Until probes that update once must be done
 
 	// MMI Updates tracked in a unique Set of <region_location, mesh_id>
 	// <V2I_MAX, -2> means destroy first, then update everything
@@ -108,13 +147,19 @@ private:
 	void _destroy_mmi_by_mesh(const int p_mesh_id);
 	void _destroy_mmi_by_location(const Vector2i &p_region_loc, const int p_mesh_id);
 	void _destroy_mmi_by_cell(const Vector2i &p_region_loc, const int p_mesh_id, const Vector2i p_cell, const int p_lod = INT32_MAX);
-	void _track_lights();
+	void _track_nodes();
 	void _on_node_added(Node *p_node);
 	void _on_node_removed(Node *p_node);
 	void _set_uses_gpu(const bool p_enabled);
 	void _update_batches(const Terrain3DRegion *p_region, const int p_mesh_id, const Ref<Terrain3DMeshAsset> &p_ma);
 	void _update_batch(const Terrain3DRegion *p_region, const int p_mesh_id, const Ref<Terrain3DMeshAsset> &p_ma, const int p_tile, const LocalVector<Vector2i> &p_cells);
-	void _free_batch_draws(Batch &p_batch);
+	void _free_batch_draw(BatchDraw &p_draw);
+	void _free_mesh_levels(const bool p_unused_only);
+	LocalVector<Viewer> _get_viewers(PackedVector2Array &r_lod_scales);
+	real_t _get_level_distance(const real_t p_edge_length) const;
+	void _plan_draws(BatchPlan &p_plan, const Ref<Terrain3DMeshAsset> &p_ma);
+	void _apply_plan(Batch &p_batch, const BatchPlan &p_plan, const Ref<Terrain3DMeshAsset> &p_ma);
+	void _update_bounds(Batch &p_batch, const BatchPlan &p_plan, const LocalVector<Viewer> &p_viewers, const Ref<Terrain3DMeshAsset> &p_ma);
 	void _destroy_batch(const Vector4i &p_key);
 	void _destroy_batches(const Vector2i &p_region_loc, const int p_mesh_id);
 	void _update_batch_lods();
@@ -141,7 +186,7 @@ public:
 	void set_mode(const InstancerMode p_mode);
 	InstancerMode get_mode() const { return _mode; }
 	bool is_enabled() const { return _mode != DISABLED; }
-	// In PER_INSTANCE_LODS mode, don't draw instances off screen, or shadows that can't reach it. Other cameras than Terrain3D's won't see those either
+	// In PER_INSTANCE_LODS mode, don't draw instances off screen, or shadows that can't reach it.
 	void set_frustum_culling(const bool p_enabled);
 	bool get_frustum_culling() const { return _frustum_culling; }
 	// Batches have this many cells on each side
