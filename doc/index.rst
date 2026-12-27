@@ -110,6 +110,7 @@ See the team in :doc:`docs/authors` and displayed on `github contributors <https
    docs/building_from_source
    docs/system_architecture
    docs/shader_design
+   docs/cluster_rendering
    docs/controlmap_format
    docs/data_format
    docs/generating_csharp_bindings

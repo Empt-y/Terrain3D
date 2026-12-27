@@ -171,6 +171,8 @@ Clusters that are off screen, or hidden behind other opaque objects, aren't draw
 
 Clusters are built in the background after loading. Until they are ready, or if they can't be used, the normal LODs are drawn. This happens with transparent or custom materials, a fade margin, reflection probes, or more than one camera. The [full list](../api/class_terrain3dmeshasset.rst#class-terrain3dmeshasset-property-use-clusters) is in the API. To learn why a mesh isn't using them, print `terrain.instancer.get_cluster_status(mesh_id)`.
 
+See [Cluster Rendering](cluster_rendering.md) for how it works.
+
 ### Shadow Performance
 
 Shadow calculation is expensive, especially when rendering a tree with tens of thousands of leaves. In most cases, this detail is far more than you need, especially when rendering on a detailed terrain.
